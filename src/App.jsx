@@ -1,7 +1,6 @@
 import { lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
-import { DataProvider } from "./context/DataContext";
 import { ToastProvider } from "./context/ToastContext";
 import Background from "./components/layout/Background";
 import AppLayout from "./components/layout/AppLayout";
@@ -21,6 +20,7 @@ const ManageUsers = lazy(() => import("./pages/Admin/ManageUsers/ManageUsers"));
 const ItemGroups = lazy(() => import("./pages/Admin/ItemGroups/ItemGroups"));
 const Categories = lazy(() => import("./pages/Admin/Categories/Categories"));
 const Reports = lazy(() => import("./pages/Admin/Reports/Reports"));
+const Settings = lazy(() => import("./pages/Admin/Settings/Settings"));
 
 const StaffDashboard = lazy(() => import("./pages/Staff/Dashboard/Dashboard"));
 const StaffItems = lazy(() => import("./pages/Staff/Items/Items"));
@@ -71,6 +71,8 @@ function AdminApp() {
           <Route path = "item-groups" element={<ItemGroups />} />
           <Route path = "categories" element={<Categories />} />
           <Route path = "reports" element={<Reports />} />
+          <Route path = "settings" element={<Settings />} />
+          <Route path = "profile" element={<Profile />} />
         </Routes>
       </Suspense>
     </AppLayout>
@@ -104,34 +106,32 @@ function RootRedirect() {
 export default function App() {
   return (
     <AuthProvider>
-      <DataProvider>
-        <ToastProvider>
-          <Background />
-          <BrowserRouter>
-            <Routes>
-              <Route path = "/" element={<RootRedirect />} />
-              <Route path = "/login" element={<Login />} />
-              <Route
-                path = "/admin/*"
-                element={
-                  <ProtectedRoute role = "Admin">
-                    <AdminApp />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path = "/staff/*"
-                element={
-                  <ProtectedRoute role = "Staff">
-                    <StaffApp />
-                  </ProtectedRoute>
-                }
-              />
-              <Route path = "*" element={<RootRedirect />} />
-            </Routes>
-          </BrowserRouter>
-        </ToastProvider>
-      </DataProvider>
+      <ToastProvider>
+        <Background />
+        <BrowserRouter>
+          <Routes>
+            <Route path = "/" element={<RootRedirect />} />
+            <Route path = "/login" element={<Login />} />
+            <Route
+              path = "/admin/*"
+              element={
+                <ProtectedRoute role = "Admin">
+                  <AdminApp />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path = "/staff/*"
+              element={
+                <ProtectedRoute role = "Staff">
+                  <StaffApp />
+                </ProtectedRoute>
+              }
+            />
+            <Route path = "*" element={<RootRedirect />} />
+          </Routes>
+        </BrowserRouter>
+      </ToastProvider>
     </AuthProvider>
   );
 }

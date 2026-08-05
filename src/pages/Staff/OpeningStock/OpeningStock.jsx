@@ -1,157 +1,153 @@
-import { useRef, useState, useEffect } from "react";
-import { Save, PackageOpen, Plus, X, Gem, ChevronDown } from "lucide-react";
+import { useState, useEffect } from "react";
+import { Save, PackageOpen, Plus, X, Gem } from "lucide-react";
 import PageHero from "../../../components/hero/PageHero";
 import GlassCard from "../../../components/common/GlassCard";
 import SectionHeader from "../../../components/common/SectionHeader";
 import Button from "../../../components/buttons/Button";
 import MpinDialog from "../../../components/common/MpinDialog";
-import { useData } from "../../../context/DataContext";
+import FieldDropdown from "../../../components/common/FieldDropdown";
+import { listItemGroups } from "../../../api/inventory";
+import { getOpeningStock, saveOpeningStock, getPendingStockCategories } from "../../../api/stock";
+import { formatWeight } from "../../../data/mockData";
 import { useToast } from "../../../context/ToastContext";
 import { useAuth } from "../../../context/AuthContext";
 
-// Small reusable dropdown matching the app's custom-select design.
-// options: array of { value, label }
-function FieldDropdown({ value, onChange, options, placeholder }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef(null);
-
-  useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (ref.current && !ref.current.contains(e.target)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const selectedLabel = options.find((o) => o.value === value)?.label;
-
-  return (
-    <div className="custom-select" ref={ref}>
-      <button
-        type="button"
-        className={`custom-select__trigger glass-input ${open ? "is-open" : ""}`}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span className={selectedLabel ? "" : "custom-select__placeholder"}>
-          {selectedLabel || placeholder}
-        </span>
-        <ChevronDown size={16} className="custom-select__chevron" />
-      </button>
-      {open && (
-        <div className="custom-select__panel">
-          {options.length === 0 && <div className="custom-select__empty">No options available</div>}
-          {options.map((opt) => (
-            <div
-              key={opt.value}
-              className={`custom-select__option ${opt.value === value ? "is-selected" : ""}`}
-              onClick={() => {
-                onChange(opt.value);
-                setOpen(false);
-              }}
-            >
-              {opt.label}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export default function OpeningStock() {
-  // categories + itemGroups come from the same DataContext used by Categories.jsx / ItemGroups.jsx
-  const { categories, itemGroups } = useData();
   const toast = useToast();
   const { user } = useAuth();
 
-  const todayKey = new Date().toISOString().slice(0, 10);
-  const storageKey = `luxora_opening_stock_data_${todayKey}`;
-
+  const [itemGroups, setItemGroups] = useState([]);
+  const [pendingCategories, setPendingCategories] = useState([]);
   const [showMpin, setShowMpin] = useState(false);
-  const [saved, setSaved] = useState(() => {
-    try {
-      const raw = localStorage.getItem(storageKey);
-      return raw ? JSON.parse(raw).saved : false;
-    } catch {
-      return false;
-    }
-  });
+  const [savedEntries, setSavedEntries] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [showEntryRow, setShowEntryRow] = useState(false);
-  const [entries, setEntries] = useState(() => {
-    try {
-      const raw = localStorage.getItem(storageKey);
-      return raw ? JSON.parse(raw).entries : [];
-    } catch {
-      return [];
-    }
-  });
+  const [entries, setEntries] = useState([]);
 
-  const [draftCategory, setDraftCategory] = useState("");
   const [draftGroup, setDraftGroup] = useState("");
-  const [draftQty, setDraftQty] = useState("");
-  const [draftWeight, setDraftWeight] = useState("");
+  // Per-category qty/weight typed directly into the pending-categories list:
+  // { [categoryId]: { qty, weight } }.
+  const [rowValues, setRowValues] = useState({});
 
   const dateStr = new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
-  const branchName = user?.branch && user.branch !== "All Branches" ? user.branch : "Dubai Marina Atelier";
+  const branchName = user?.branch || "your branch";
 
-  // Options fetched directly from Categories / Item Groups records — unchanged data source
-  const categoryOptions = (categories || [])
-    .filter((c) => (c.status || "Active") === "Active")
-    .map((c) => ({ value: c.name, label: c.name }));
+  const groupOptions = itemGroups.map((g) => ({ value: g.id, label: g.name }));
 
-  const groupOptions = (itemGroups || []).map((g) => ({ value: g.name, label: g.name }));
-
-  // keep entries + saved state alive across navigation (same day)
   useEffect(() => {
-    localStorage.setItem(storageKey, JSON.stringify({ entries, saved }));
-  }, [entries, saved, storageKey]);
+    (async () => {
+      setLoading(true);
+      try {
+        const [groupsData, openingData] = await Promise.all([listItemGroups(), getOpeningStock()]);
+        setItemGroups(groupsData);
+        setSavedEntries(openingData.entries);
+      } catch (err) {
+        toast(err.message || "Failed to load opening stock", "error");
+      } finally {
+        setLoading(false);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const resetDraft = () => {
-    setDraftCategory("");
-    setDraftGroup("");
-    setDraftQty("");
-    setDraftWeight("");
-  };
-
-  const handleAddEntry = () => {
-    if (!draftCategory || !draftGroup || !draftQty || !draftWeight) {
-      toast("Select category, group and enter quantity & weight");
+  const fetchPendingCategories = async (groupId) => {
+    if (!groupId) {
+      setPendingCategories([]);
       return;
     }
+    try {
+      const data = await getPendingStockCategories("Opening", groupId);
+      // Categories already drafted this session (added but not yet saved,
+      // panel since closed and reopened for the same group) must not
+      // reappear — the server doesn't know about them until Save is clicked.
+      const draftedIds = new Set(entries.filter((e) => e.group === groupId).map((e) => e.category));
+      setPendingCategories(data.filter((c) => !draftedIds.has(c.id)));
+    } catch (err) {
+      toast(err.message || "Failed to load categories for this group", "error");
+    }
+  };
+
+  const handleGroupChange = (groupId) => {
+    setDraftGroup(groupId);
+    setRowValues({});
+    fetchPendingCategories(groupId);
+  };
+
+  const setRowValue = (categoryId, field, value) => {
+    setRowValues((prev) => ({ ...prev, [categoryId]: { ...prev[categoryId], [field]: value } }));
+  };
+
+  const resetDraft = () => {
+    setDraftGroup("");
+    setRowValues({});
+    setPendingCategories([]);
+  };
+
+  // Adds every listed category that has both qty & weight typed straight
+  // into its row — no separate category picker, Staff fills the list
+  // that's already scoped to the chosen group.
+  const handleAddEntries = () => {
+    const filled = pendingCategories.filter((c) => {
+      const row = rowValues[c.id];
+      return row?.qty !== undefined && row?.qty !== "" && row?.weight !== undefined && row?.weight !== "";
+    });
+    if (filled.length === 0) {
+      toast("Enter quantity & weight for at least one category");
+      return;
+    }
+    const group = itemGroups.find((g) => g.id === draftGroup);
     setEntries((prev) => [
       ...prev,
-      {
-        id: `${Date.now()}-${prev.length}`,
-        category: draftCategory,
+      ...filled.map((c, i) => ({
+        id: `${Date.now()}-${prev.length + i}`,
+        category: c.id,
+        categoryName: c.name,
         group: draftGroup,
-        qty: draftQty,
-        weight: draftWeight,
-      },
+        groupName: group?.name,
+        qty: rowValues[c.id].qty,
+        weight: rowValues[c.id].weight,
+      })),
     ]);
+    // Entry list hides after Add — reopening (even for the same group)
+    // starts fresh and re-fetches, which now also excludes what was just
+    // drafted here (see fetchPendingCategories).
     resetDraft();
     setShowEntryRow(false);
   };
 
-  const handleRemoveEntry = (id) => {
-    setEntries((prev) => prev.filter((e) => e.id !== id));
+  const completeSave = async () => {
+    try {
+      const payload = entries.map((e) => ({
+        group: e.group,
+        category: e.category,
+        quantity: Number(e.qty),
+        weight: Number(e.weight),
+      }));
+      const result = await saveOpeningStock(payload);
+      setSavedEntries((prev) => [...result, ...prev]);
+      setEntries([]);
+      setShowMpin(false);
+      toast("Opening Stock Saved Successfully");
+    } catch (err) {
+      toast(err.message || "Failed to save opening stock", "error");
+      setShowMpin(false);
+    }
   };
 
-  const completeSave = () => {
-    setShowMpin(false);
-    setSaved(true);
-    localStorage.setItem("luxora_opening_stock_date", todayKey);
-    window.dispatchEvent(new Event("openingStockUpdated"));
-    toast("Opening Stock Saved Successfully");
-  };
+  const displayEntries = [
+    ...savedEntries.map((a) => ({
+      id: a.id, category: a.category_name, group: a.group_name, qty: a.quantity_absolute, weight: a.weight_absolute,
+      pending: false, autoGenerated: a.is_auto_generated,
+    })),
+    ...entries.map((e) => ({ id: e.id, category: e.categoryName, group: e.groupName, qty: e.qty, weight: e.weight, pending: true })),
+  ];
 
   return (
     <div className="lux-container opening-stock-page">
       <PageHero
         eyebrow="Inventory"
         title="Opening Stock"
-        subtitle="Record the opening stock for today"
+        subtitle="Entered once per category — every day after carries forward automatically from the previous closing"
       />
 
       <GlassCard>
@@ -173,63 +169,84 @@ export default function OpeningStock() {
         </div>
 
         {showEntryRow && (
-          <div className="stock-entry-row">
-            <FieldDropdown
-              value={draftCategory}
-              onChange={setDraftCategory}
-              options={categoryOptions}
-              placeholder="Select Category"
-            />
+          <div className="stock-entry-panel">
             <FieldDropdown
               value={draftGroup}
-              onChange={setDraftGroup}
+              onChange={handleGroupChange}
               options={groupOptions}
               placeholder="Select Group"
             />
-            <input
-              className="glass-input"
-              type="number"
-              min="0"
-              placeholder="Quantity (Nos)"
-              value={draftQty}
-              onChange={(e) => setDraftQty(e.target.value)}
-            />
-            <input
-              className="glass-input"
-              type="number"
-              min="0"
-              step="0.01"
-              placeholder="Weight"
-              value={draftWeight}
-              onChange={(e) => setDraftWeight(e.target.value)}
-            />
-            <Button variant="gold" size="sm" onClick={handleAddEntry}>
-              Add
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<X size={14} />}
-              onClick={() => {
-                resetDraft();
-                setShowEntryRow(false);
-              }}
-            >
-              Cancel
-            </Button>
+
+            {draftGroup && (
+              <div className="stock-entry-categories">
+                {pendingCategories.length === 0 ? (
+                  <div className="stock-empty">
+                    Every category in this group already has an opening stock on record — it's entered once and
+                    carried forward automatically each day. Ask an Admin if a figure needs correcting.
+                  </div>
+                ) : (
+                  <>
+                    <div className="stock-entry-category-row stock-entry-category-row--head">
+                      <span>Category</span>
+                      <span>Quantity (Nos)</span>
+                      <span>Weight (g)</span>
+                    </div>
+                    {pendingCategories.map((c) => (
+                      <div key={c.id} className="stock-entry-category-row">
+                        <span className="stock-entry-category-name">{c.name}</span>
+                        <input
+                          className="glass-input"
+                          type="number"
+                          min="0"
+                          placeholder="Quantity (Nos)"
+                          value={rowValues[c.id]?.qty ?? ""}
+                          onChange={(e) => setRowValue(c.id, "qty", e.target.value)}
+                        />
+                        <input
+                          className="glass-input"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          placeholder="Weight (g)"
+                          value={rowValues[c.id]?.weight ?? ""}
+                          onChange={(e) => setRowValue(c.id, "weight", e.target.value)}
+                        />
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+
+            <div className="d-flex gap-2 mt-2">
+              <Button variant="gold" size="sm" onClick={handleAddEntries} disabled={!draftGroup || pendingCategories.length === 0}>
+                Add
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                icon={<X size={14} />}
+                onClick={() => {
+                  resetDraft();
+                  setShowEntryRow(false);
+                }}
+              >
+                Cancel
+              </Button>
+            </div>
           </div>
         )}
 
         <div className="stock-table-wrap">
-          {entries.length > 0 && (
+          {displayEntries.length > 0 && (
             <div className="data-table-head stock-grid-cols">
               <span>Category</span>
               <span>Group</span>
               <span>Quantity</span>
-              <span>Weight</span>
+              <span>Weight (g)</span>
             </div>
           )}
-          {entries.map((entry) => (
+          {displayEntries.map((entry) => (
             <div key={entry.id} className="inventory-row stock-grid-cols stock-row-readonly">
               <div className="inventory-row__group" data-label="Category">
                 <div
@@ -238,14 +255,18 @@ export default function OpeningStock() {
                 >
                   <Gem size={15} color="var(--gold)" strokeWidth={1.5} />
                 </div>
-                <div className="inventory-row__name">{entry.category}</div>
+                <div className="inventory-row__name">
+                  {entry.category}
+                  {entry.pending && <span className="pending-tag"> · pending save</span>}
+                  {entry.autoGenerated && <span className="pending-tag"> · carried forward</span>}
+                </div>
               </div>
               <div className="inventory-row__value" data-label="Group">{entry.group}</div>
               <div className="inventory-row__value" data-label="Quantity">{entry.qty}</div>
-              <div className="inventory-row__value text-gold" data-label="Weight">{entry.weight}</div>
+              <div className="inventory-row__value text-gold" data-label="Weight (g)">{formatWeight(Number(entry.weight))}</div>
             </div>
           ))}
-          {entries.length === 0 && !showEntryRow && (
+          {displayEntries.length === 0 && !showEntryRow && !loading && (
             <div className="stock-empty">No items added yet. Click "+ Add" to begin.</div>
           )}
         </div>
@@ -260,7 +281,9 @@ export default function OpeningStock() {
           >
             Save Opening Stock
           </Button>
-          {saved && <span className="badge-lux badge-lux--success">Saved</span>}
+          {savedEntries.length > 0 && (
+            <span className="badge-lux badge-lux--success">{savedEntries.length} saved today</span>
+          )}
         </div>
       </GlassCard>
 
@@ -279,6 +302,12 @@ export default function OpeningStock() {
           overflow-x: hidden;
         }
 
+        .pending-tag {
+          opacity: 0.6;
+          font-size: 0.75rem;
+          font-weight: 500;
+        }
+
         .custom-select {
           position: relative;
         }
@@ -295,6 +324,12 @@ export default function OpeningStock() {
 
         .custom-select__trigger.is-open {
           border-color: var(--gold);
+        }
+
+        .custom-select__trigger.is-disabled,
+        .custom-select__trigger:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
         }
 
         .custom-select__placeholder {
@@ -346,15 +381,37 @@ export default function OpeningStock() {
           opacity: 0.5;
         }
 
-        .stock-entry-row {
-          display: grid;
-          grid-template-columns: 1.4fr 1.4fr 1fr 1fr auto auto;
-          gap: 0.6rem;
-          align-items: center;
+        .stock-entry-panel {
           margin-bottom: 1rem;
           padding: 0.75rem;
           border: 1px solid var(--gold-soft, rgba(212,175,55,0.25));
           border-radius: 10px;
+        }
+
+        .stock-entry-categories {
+          margin-top: 0.75rem;
+        }
+
+        .stock-entry-category-row {
+          display: grid;
+          grid-template-columns: 1.6fr 1fr 1fr;
+          gap: 0.6rem;
+          align-items: center;
+          padding: 0.4rem 0;
+        }
+
+        .stock-entry-category-row--head {
+          padding-bottom: 0.5rem;
+          font-size: 0.75rem;
+          text-transform: uppercase;
+          letter-spacing: 0.04em;
+          opacity: 0.6;
+          font-weight: 600;
+        }
+
+        .stock-entry-category-name {
+          font-weight: 600;
+          font-size: 0.9rem;
         }
 
         .stock-empty {
@@ -375,10 +432,6 @@ export default function OpeningStock() {
         }
 
         @media (max-width: 1024px) {
-          .stock-entry-row {
-            grid-template-columns: 1fr 1fr;
-          }
-
           .opening-stock-page .stock-grid-cols {
             grid-template-columns: 1.8fr 1.2fr 0.8fr 0.8fr !important;
             font-size: 0.85rem;
@@ -386,8 +439,16 @@ export default function OpeningStock() {
         }
 
         @media (max-width: 768px) {
-          .stock-entry-row {
+          .stock-entry-category-row {
             grid-template-columns: 1fr;
+            gap: 0.35rem;
+            padding-bottom: 0.75rem;
+            border-bottom: 1px solid var(--gold-soft, rgba(212,175,55,0.15));
+            margin-bottom: 0.5rem;
+          }
+
+          .stock-entry-category-row--head {
+            display: none;
           }
 
           .opening-stock-page .data-table-head {

@@ -1,12 +1,12 @@
-import { useMemo } from "react";
+import { useEffect, useState } from "react";
 import { Coins } from "lucide-react";
 import SectionHeader from "../../../components/common/SectionHeader";
 import PageHero from "../../../components/hero/PageHero";
 import GlassCard from "../../../components/common/GlassCard";
 import MovementCard from "../../../components/cards/MovementCard";
 import ChartWrapper, { goldLineOptions, donutOptions } from "../../../components/charts/ChartOptions";
-import { sumMovement, todayInward, todayOutward, formatCurrency, formatWeight, goldRate, silverRate } from "../../../data/mockData";
-import { useData } from "../../../context/DataContext";
+import { formatCurrency, formatWeight } from "../../../data/mockData";
+import { getStaffDashboard } from "../../../api/dashboard";
 import { useAuth } from "../../../context/AuthContext";
 
 const timelineOptions = {
@@ -15,38 +15,51 @@ const timelineOptions = {
 };
 const donutData = { ...donutOptions, labels: ["Gold", "Silver"], colors: ["#d4af37", "#cfcfcf"] };
 
+const ZERO_SIDE = { weight: 0, quantity: 0, value: 0 };
+
 export default function StaffDashboard() {
   const { user } = useAuth();
-  const { branches } = useData();
-  const branchName = user?.branch && user.branch !== "All Branches" ? user.branch : "Dubai Marina Atelier";
-  const branch = branches.find((b) => b.name === branchName) || branches[0];
+  const [data, setData] = useState(null);
 
-  const { gold, silver, movements } = useMemo(() => {
-    const g = branch?.groups.find((x) => x.group === "Gold") || { weight: 0, quantity: 0 };
-    const s = branch?.groups.find((x) => x.group === "Silver") || { weight: 0, quantity: 0 };
-    const byBranch = (entries, group) =>
-      sumMovement(entries.filter((e) => e.branch === branch?.name && e.group === group));
-    return {
-      gold: { ...g, value: Math.round(g.weight * (goldRate / 10)) },
-      silver: { ...s, value: Math.round(s.weight * silverRate) },
-      movements: {
-        inGold: byBranch(todayInward.entries, "Gold"),
-        inSilver: byBranch(todayInward.entries, "Silver"),
-        outGold: byBranch(todayOutward.entries, "Gold"),
-        outSilver: byBranch(todayOutward.entries, "Silver"),
-      },
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => getStaffDashboard().then((result) => { if (!cancelled) setData(result); });
+    load();
+    // Re-poll so the Gold/Silver rate (and everything else on this card)
+    // picks up the backend's scheduled live-rate sync without a manual reload.
+    const interval = setInterval(load, 60000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
     };
-  }, [branch]);
+  }, []);
 
-  if (!branch) return <div className="empty-state">No branch assigned.</div>;
+  if (!data) {
+    return (
+      <div className="lux-container">
+        <PageHero eyebrow={user?.branch || ""} title="Dashboard" subtitle={`Welcome, ${user?.full_name?.split(" ")[0] || "there"}`} />
+        <div className="empty-state">Loading dashboard…</div>
+      </div>
+    );
+  }
 
-  const netStockValue = gold.value + silver.value;
-  const totalNetWeight = gold.weight + silver.weight;
-  const totalNetQuantity = gold.quantity + silver.quantity;
+  if (!data.branch) return <div className="empty-state">No branch assigned.</div>;
+
+  const goldRatePerGram = data.gold_rate_per_gram;
+  const silverRate = data.silver_rate_per_gram;
+  const gold = data.group_summary.gold;
+  const silver = data.group_summary.silver;
+  const netStockValue = data.group_summary.total.value;
+  const totalNetWeight = data.group_summary.total.weight;
+  const totalNetQuantity = data.group_summary.total.quantity;
+  const movements = {
+    outGold: data.today_outward.gold || ZERO_SIDE,
+    outSilver: data.today_outward.silver || ZERO_SIDE,
+  };
 
   return (
     <div className="lux-container">
-      <PageHero eyebrow={`${branch.name} · ${branch.code}`} title="Dashboard" subtitle={`Welcome, ${user?.full_name?.split(" ")[0] || "there"}`} />
+      <PageHero eyebrow={`${data.branch.name} · ${data.branch.code}`} title="Dashboard" subtitle={`Welcome, ${user?.full_name?.split(" ")[0] || "there"}`} />
 
       {/* Section 1 — Current Rate (compact) */}
       <div
@@ -65,16 +78,22 @@ export default function StaffDashboard() {
       >
         <div className="rate-bar__group">
           <div className="rate-bar__item">
-            <div style={{ fontSize: "0.64rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--muted)" }}>
-              Current Gold Rate
+            <div
+              title="Live international spot rate (metals.dev), converted to INR/gram — not the local jewellers' association quoted rate."
+              style={{ fontSize: "0.64rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--muted)" }}
+            >
+              Gold Rate (Live Spot)
             </div>
             <div style={{ fontSize: "1.15rem", fontWeight: 700, color: "var(--gold)" }}>
-              ₹{Math.round(goldRate / 10).toLocaleString()} / gram
+              ₹{Math.round(goldRatePerGram).toLocaleString()} / gram
             </div>
           </div>
           <div className="rate-bar__item">
-            <div style={{ fontSize: "0.64rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--muted)" }}>
-              Current Silver Rate
+            <div
+              title="Live international spot rate (metals.dev), converted to INR/gram — not the local jewellers' association quoted rate."
+              style={{ fontSize: "0.64rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--muted)" }}
+            >
+              Silver Rate (Live Spot)
             </div>
             <div style={{ fontSize: "1.15rem", fontWeight: 700, color: "var(--white)" }}>
               ₹{silverRate.toLocaleString()} / gram
@@ -161,18 +180,8 @@ export default function StaffDashboard() {
         </div>
       </GlassCard>
 
-      {/* Section 4 — Today's movements, split by metal (only shown when data exists) */}
+      {/* Section 4 — Today's Outward, split by metal (only shown when data exists) */}
       <div className="row g-2 mb-2">
-        {movements.inGold?.quantity > 0 && (
-          <div className="col-md-6">
-            <MovementCard label="Today's Gold Inward" direction="in" data={movements.inGold} />
-          </div>
-        )}
-        {movements.inSilver?.quantity > 0 && (
-          <div className="col-md-6">
-            <MovementCard label="Today's Silver Inward" direction="in" data={movements.inSilver} />
-          </div>
-        )}
         {movements.outGold?.quantity > 0 && (
           <div className="col-md-6">
             <MovementCard label="Today's Gold Outward" direction="out" data={movements.outGold} />
@@ -192,7 +201,7 @@ export default function StaffDashboard() {
             <SectionHeader title="Inventory Timeline" subtitle="Your branch stock value this week" />
             <ChartWrapper
               options={timelineOptions}
-              series={[{ name: "Value (₹L)", data: [28.5, 28.8, 29.1, 28.9, 29.4, 29.8, 30.2] }]}
+              series={[{ name: "Value (₹L)", data: data.inventory_timeline }]}
               type="area"
               height={220}
             />

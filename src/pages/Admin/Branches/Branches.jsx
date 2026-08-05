@@ -1,42 +1,70 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Pencil, Trash2, Save, X, Check, Coins, ChevronRight } from "lucide-react";
 import PageHero from "../../../components/hero/PageHero";
 import Button from "../../../components/buttons/Button";
 import Modal from "../../../components/common/Modal";
-import { formatWeight, formatCurrency, goldRate, silverRate } from "../../../data/mockData";
-import { useData } from "../../../context/DataContext";
+import FieldDropdown from "../../../components/common/FieldDropdown";
+import { formatWeight, formatCurrency } from "../../../data/mockData";
 import { useToast } from "../../../context/ToastContext";
+import { listBranches, updateBranch, deleteBranch as deleteBranchApi } from "../../../api/branches";
+import { listUsers } from "../../../api/users";
 
 const emptyForm = { name: "", code: "", manager: "", phone: "" };
 
 export default function Branches() {
   const navigate = useNavigate();
-  const { branches, setBranches } = useData();
   const toast = useToast();
+  const [branches, setBranches] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [form, setForm] = useState(emptyForm);
 
+  const refresh = () =>
+    Promise.all([listBranches(), listUsers()])
+      .then(([b, u]) => {
+        setBranches(b);
+        setUsers(u);
+      })
+      .catch(() => toast("Couldn't load branches", "error"))
+      .finally(() => setLoading(false));
+
+  useEffect(() => {
+    refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const startEdit = (b) => {
     setEditingId(b.id);
-    setForm({ name: b.name, code: b.code, manager: b.manager, phone: b.phone });
+    setForm({ name: b.name, code: b.code, manager: b.manager ? String(b.manager) : "", phone: b.phone });
   };
 
-  const saveEdit = () => {
+  const saveEdit = async () => {
     if (!form.name.trim() || !form.code.trim()) {
       toast("Branch name and code are required", "error");
       return;
     }
-    setBranches((prev) => prev.map((b) => (b.id === editingId ? { ...b, ...form } : b)));
-    setEditingId(null);
-    toast("Branch Updated Successfully");
+    try {
+      await updateBranch(editingId, { ...form, manager: form.manager || null });
+      setEditingId(null);
+      toast("Branch Updated Successfully");
+      refresh();
+    } catch (err) {
+      toast(err.message || "Failed to update branch.", "error");
+    }
   };
 
-  const deleteBranch = (id) => {
-    setBranches((prev) => prev.filter((b) => b.id !== id));
-    setConfirmDeleteId(null);
-    toast("Branch Deleted Successfully");
+  const handleDelete = async (id) => {
+    try {
+      await deleteBranchApi(id);
+      setConfirmDeleteId(null);
+      toast("Branch Deleted Successfully");
+      refresh();
+    } catch (err) {
+      toast(err.message || "Failed to delete branch.", "error");
+    }
   };
 
   return (
@@ -44,13 +72,13 @@ export default function Branches() {
       <PageHero eyebrow="Network" title="Branches" subtitle="Stock by branch and metal group" />
 
       <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
-        {branches.map((b, i) => {
-          const branchTotalWeight = b.groups.reduce((sum, g) => sum + g.weight, 0);
-          const branchTotalQuantity = b.groups.reduce((sum, g) => sum + g.quantity, 0);
-          const branchTotalValue = b.groups.reduce(
-            (sum, g) => sum + Math.round(g.weight * (g.group === "Gold" ? goldRate / 10 : silverRate)),
-            0
-          );
+        {loading && <div className="empty-state">Loading branches…</div>}
+        {!loading && branches.map((b) => {
+          const summary = b.stock_summary || {
+            gold: { weight: 0, quantity: 0, value: 0 },
+            silver: { weight: 0, quantity: 0, value: 0 },
+            total: { weight: 0, quantity: 0, value: 0 },
+          };
           return (
           <div
             key={b.id}
@@ -62,13 +90,14 @@ export default function Branches() {
               <div>
                 <div style={{ fontFamily: "var(--font-heading)", fontSize: "0.98rem", color: "var(--white)" }}>{b.name}</div>
                 <div style={{ fontSize: "0.72rem", color: "var(--muted)" }}>
-                  Branch Code: <span style={{ color: "var(--gold)" }}>{b.code}</span> · {b.manager}
+                  Branch Code: <span style={{ color: "var(--gold)" }}>{b.code}</span> · {b.manager_name || "No manager assigned"}
+                  {b.manager_phone && <> · {b.manager_phone}</>}
                 </div>
               </div>
               <div className="row-action" onClick={(e) => e.stopPropagation()}>
                 {confirmDeleteId === b.id ? (
                   <>
-                    <button className="icon-btn" style={{ color: "var(--danger)" }} onClick={() => deleteBranch(b.id)} aria-label="Confirm delete">
+                    <button className="icon-btn" style={{ color: "var(--danger)" }} onClick={() => handleDelete(b.id)} aria-label="Confirm delete">
                       <Check size={15} />
                     </button>
                     <button className="icon-btn" onClick={() => setConfirmDeleteId(null)} aria-label="Cancel delete">
@@ -80,7 +109,14 @@ export default function Branches() {
                     <button className="icon-btn" onClick={() => startEdit(b)} aria-label="Edit">
                       <Pencil size={15} />
                     </button>
-                    <button className="icon-btn" style={{ color: "var(--danger)" }} onClick={() => setConfirmDeleteId(b.id)} aria-label="Delete">
+                    <button
+                      className="icon-btn"
+                      style={{ color: b.in_use ? "var(--muted)" : "var(--danger)", opacity: b.in_use ? 0.5 : 1, cursor: b.in_use ? "not-allowed" : "pointer" }}
+                      onClick={() => !b.in_use && setConfirmDeleteId(b.id)}
+                      disabled={b.in_use}
+                      aria-label="Delete"
+                      title={b.in_use ? "Cannot delete: still has staff, stock, or history" : "Delete"}
+                    >
                       <Trash2 size={15} />
                     </button>
                     <button className="icon-btn" onClick={() => navigate(`/admin/branches/${b.id}`)} aria-label="View details">
@@ -93,32 +129,32 @@ export default function Branches() {
 
             {/* Both metal groups inside the SAME branch card */}
             <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
-              {b.groups.map((g) => {
-                const value = Math.round(g.weight * (g.group === "Gold" ? goldRate / 10 : silverRate));
-                return (
-                  <div key={g.group} className="metal-row">
-                    <div className="metal-row__name">
-                      <Coins size={13} color={g.group === "Gold" ? "var(--gold)" : "var(--secondary)"} /> {g.group}
+              {[
+                { name: "Gold", data: summary.gold },
+                { name: "Silver", data: summary.silver },
+              ].map((g) => (
+                <div key={g.name} className="metal-row">
+                  <div className="metal-row__name">
+                    <Coins size={13} color={g.name === "Gold" ? "var(--gold)" : "var(--secondary)"} /> {g.name}
+                  </div>
+                  <div className="metal-row__stats">
+                    <div className="metal-row__stat">
+                      <span className="metal-row__stat-label">Weight</span>
+                      <span className="metal-row__stat-value">{formatWeight(g.data.weight)}</span>
                     </div>
-                    <div className="metal-row__stats">
-                      <div className="metal-row__stat">
-                        <span className="metal-row__stat-label">Weight</span>
-                        <span className="metal-row__stat-value">{formatWeight(g.weight)}</span>
-                      </div>
-                      <div className="metal-row__stat">
-                        <span className="metal-row__stat-label">Quantity (Nos)</span>
-                        <span className="metal-row__stat-value">{g.quantity}</span>
-                      </div>
-                      <div className="metal-row__stat">
-                        <span className="metal-row__stat-label">Stock Value</span>
-                        <span className="metal-row__stat-value" style={{ color: g.group === "Gold" ? "var(--gold)" : "var(--white)" }}>
-                          {formatCurrency(value)}
-                        </span>
-                      </div>
+                    <div className="metal-row__stat">
+                      <span className="metal-row__stat-label">Quantity (Nos)</span>
+                      <span className="metal-row__stat-value">{g.data.quantity}</span>
+                    </div>
+                    <div className="metal-row__stat">
+                      <span className="metal-row__stat-label">Stock Value</span>
+                      <span className="metal-row__stat-value" style={{ color: g.name === "Gold" ? "var(--gold)" : "var(--white)" }}>
+                        {formatCurrency(g.data.value)}
+                      </span>
                     </div>
                   </div>
-                );
-              })}
+                </div>
+              ))}
 
               {/* Total — combined Gold + Silver for this branch */}
               <div
@@ -134,16 +170,16 @@ export default function Branches() {
                 <div className="metal-row__stats">
                   <div className="metal-row__stat">
                     <span className="metal-row__stat-label" style={{ color: "rgba(245,230,190,0.8)" }}>Weight</span>
-                    <span className="metal-row__stat-value" style={{ color: "var(--gold)" }}>{formatWeight(branchTotalWeight)}</span>
+                    <span className="metal-row__stat-value" style={{ color: "var(--gold)" }}>{formatWeight(summary.total.weight)}</span>
                   </div>
                   <div className="metal-row__stat">
                     <span className="metal-row__stat-label" style={{ color: "rgba(245,230,190,0.8)" }}>Quantity (Nos)</span>
-                    <span className="metal-row__stat-value" style={{ color: "var(--gold)" }}>{branchTotalQuantity}</span>
+                    <span className="metal-row__stat-value" style={{ color: "var(--gold)" }}>{summary.total.quantity}</span>
                   </div>
                   <div className="metal-row__stat">
                     <span className="metal-row__stat-label" style={{ color: "rgba(245,230,190,0.8)" }}>Stock Value</span>
                     <span className="metal-row__stat-value" style={{ color: "var(--gold)", fontSize: "0.95rem" }}>
-                      {formatCurrency(branchTotalValue)}
+                      {formatCurrency(summary.total.value)}
                     </span>
                   </div>
                 </div>
@@ -152,27 +188,33 @@ export default function Branches() {
           </div>
           );
         })}
-        {branches.length === 0 && <div className="empty-state">No branches yet.</div>}
+        {!loading && branches.length === 0 && <div className="empty-state">No branches yet.</div>}
       </div>
 
       {/* Edit branch — centered modal popup */}
       <Modal open={!!editingId} title="Edit Branch" subtitle="Update branch details" onClose={() => setEditingId(null)}>
         <div className="form-grid-2 mb-3">
           <div>
-            <label className="form-label-lux">Branch Name</label>
-            <input className="glass-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            <label className="form-label-lux" htmlFor="edit-branch-name">Branch Name</label>
+            <input id="edit-branch-name" className="glass-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
           </div>
           <div>
-            <label className="form-label-lux">Branch Code</label>
-            <input className="glass-input" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />
+            <label className="form-label-lux" htmlFor="edit-branch-code">Branch Code</label>
+            <input id="edit-branch-code" className="glass-input" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />
           </div>
           <div>
-            <label className="form-label-lux">Manager</label>
-            <input className="glass-input" value={form.manager} onChange={(e) => setForm({ ...form, manager: e.target.value })} />
+            <label className="form-label-lux" htmlFor="edit-branch-manager">Manager</label>
+            <FieldDropdown
+              ariaLabel="Manager"
+              placeholder="No manager assigned"
+              value={form.manager}
+              onChange={(v) => setForm({ ...form, manager: v })}
+              options={[{ value: "", label: "No manager assigned" }, ...users.map((u) => ({ value: String(u.id), label: `${u.full_name} (${u.role})` }))]}
+            />
           </div>
           <div>
-            <label className="form-label-lux">Phone</label>
-            <input className="glass-input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+            <label className="form-label-lux" htmlFor="edit-branch-phone">Phone</label>
+            <input id="edit-branch-phone" className="glass-input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
           </div>
         </div>
         <div className="d-flex gap-2 justify-content-end">

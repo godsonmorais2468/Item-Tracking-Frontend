@@ -1,7 +1,7 @@
 import { motion } from "framer-motion";
 
 export default function Button({
-  children, variant = "gold", onClick, type = "button", disabled = false, className = "", icon, size = "md", }) {
+  children, variant = "gold", onClick, type = "button", disabled = false, className = "", icon, size = "md", title, }) {
   const handleClick = (e) => {
     const btn = e.currentTarget;
     const circle = document.createElement("span");
@@ -21,6 +21,7 @@ export default function Button({
       type={type}
       onClick={handleClick}
       disabled={disabled}
+      title={title}
       className={`btn-lux btn-lux--${variant} ${size === "sm" ? "btn-sm" : ""} ${className}`}
       whileTap={{ scale: 0.97 }}
       whileHover={{ scale: disabled ? 1 : 1.02 }}

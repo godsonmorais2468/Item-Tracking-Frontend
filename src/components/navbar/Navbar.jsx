@@ -1,10 +1,10 @@
-import { Bell } from "lucide-react";
-import { motion } from "framer-motion";
+import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import SearchBar from "../inputs/SearchBar";
 
 export default function Navbar() {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const initials = user?.full_name
     ?.split(" ")
     .map((w) => w[0])
@@ -12,34 +12,22 @@ export default function Navbar() {
     .slice(0, 2)
     .toUpperCase();
 
+  const goToProfile = () => navigate(user?.role === "Admin" ? "/admin/profile" : "/staff/profile");
+
   return (
     <nav className = "navbar-lux">
       <div className = "d-flex align-items-center gap-3 navbar-row navbar-row--search">
         <SearchBar />
       </div>
       <div className = "d-flex align-items-center gap-3 navbar-row navbar-row--actions">
-        <motion.button
-          className = "icon-btn"
-          whileHover={{ scale: 1.1 }}
-          whileTap={{ scale: 0.9 }}
-          aria-label = "Notifications"
-          style={{ position: "relative" }}
+        <div
+          className = "navbar-profile"
+          role="button"
+          tabIndex={0}
+          onClick={goToProfile}
+          onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && goToProfile()}
+          style={{ cursor: "pointer" }}
         >
-          <Bell size={20} strokeWidth={1.5} />
-          <span
-            style={{
-              position: "absolute",
-              top: 6,
-              right: 6,
-              width: 8,
-              height: 8,
-              borderRadius: "50%",
-              background: "var(--gold)",
-              boxShadow: "0 0 8px var(--gold)",
-            }}
-          />
-        </motion.button>
-        <div className = "navbar-profile">
           <div className = "d-none d-sm-flex flex-column text-end">
             <span style={{ fontSize: "0.82rem", color: "var(--white)", fontWeight: 500 }}>
               {user?.full_name}

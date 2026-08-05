@@ -1,20 +1,23 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { apiRequest, clearTokens, setTokens } from "../api/client";
 
 const AuthContext = createContext(undefined);
 const USER_KEY = "luxora_user";
 
-// ---------------------------------------------------------------------------
-// DEMO MODE — no backend involved. All auth calls below are mocked in-memory
-// so this prototype can be shown standalone. Demo logins are shown on the
-// login page itself (phone: 9999999999 / 8888888888 / 7777777777).
-// ---------------------------------------------------------------------------
-const DEMO_USERS = {
-  "9999999999": { id: 1, phone_number: "9999999999", full_name: "Arjun Mehta", role: "Admin", branch: "All Branches", has_mpin: true },
-  "8888888888": { id: 2, phone_number: "8888888888", full_name: "Priya Nair", role: "Staff", branch: "Dubai Marina Atelier", has_mpin: true },
-  "7777777777": { id: 3, phone_number: "7777777777", full_name: "New Team Member", role: "Staff", branch: "Geneva Rue du Rhone", has_mpin: false },
-};
-
-const wait = (ms = 400) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Backend returns `assigned_branch`; the rest of the app reads `user.branch`
+ * everywhere (Navbar, Dashboard, ManageUsers, ...) — normalized here, once,
+ * instead of touching every page that already reads `.branch`. */
+function normalizeUser(apiUser) {
+  return {
+    id: apiUser.id,
+    phone_number: apiUser.phone_number,
+    full_name: apiUser.full_name,
+    email: apiUser.email || "",
+    role: apiUser.role,
+    branch: apiUser.assigned_branch || "All Branches",
+    status: apiUser.status,
+  };
+}
 
 export function AuthProvider({ children }) {
   // localStorage (not sessionStorage) so the session survives screen sleep,
@@ -30,58 +33,171 @@ export function AuthProvider({ children }) {
   });
   const [loading] = useState(false);
 
+  // Bridges the password step to the set-mpin step. Deliberately kept out
+  // of state/localStorage — it's a short-lived, single-use credential that
+  // has no business surviving a refresh or being inspectable in React devtools.
+  const mpinSetupTokenRef = useRef(null);
+
   const persistUser = (u) => {
     setUser(u);
     localStorage.setItem(USER_KEY, JSON.stringify(u));
   };
 
-  /** Step 1: does this phone number have a demo account, and does it already have an MPIN? */
+  /** Step 1 of login: does this phone number have an account, and has it already got an MPIN? */
   const checkPhone = async (phone) => {
-    await wait();
-    const demoUser = DEMO_USERS[phone];
-    if (!demoUser) return { exists: false, has_mpin: false };
-    return { exists: true, has_mpin: demoUser.has_mpin };
+    return apiRequest("/auth/check-phone/", {
+      method: "POST",
+      body: { phone_number: phone },
+      auth: false,
+    });
   };
 
-  /** First-time login (accepts any password for demo accounts that don't have an MPIN yet). */
-  const loginWithPassword = async (phone) => {
-    await wait();
-    const demoUser = DEMO_USERS[phone];
-    if (!demoUser) throw new Error("Invalid phone number or password.");
-    persistUser(demoUser);
-    return demoUser;
+  /** First-time login only. Does NOT start a session — just unlocks the set-MPIN step. */
+  const loginWithPassword = async (phone, password) => {
+    const result = await apiRequest("/auth/login-password/", {
+      method: "POST",
+      body: { phone_number: phone, password },
+      auth: false,
+    });
+    mpinSetupTokenRef.current = result.mpin_setup_token;
+    return result;
   };
 
-  /** Every login after the first (accepts any 4+ digit MPIN for demo accounts). */
+  /** "Forgot MPIN" on the login screen: re-verify with password, then reuse
+   * the exact same set-MPIN step/token flow as first-time login. */
+  const forgotMpin = async (phone, password) => {
+    const result = await apiRequest("/auth/forgot-mpin/", {
+      method: "POST",
+      body: { phone_number: phone, password },
+      auth: false,
+    });
+    mpinSetupTokenRef.current = result.mpin_setup_token;
+    return result;
+  };
+
+  /** Every login after the first. */
   const loginWithMpin = async (phone, mpin) => {
-    await wait();
-    const demoUser = DEMO_USERS[phone];
-    if (!demoUser || mpin.trim().length < 4) {
-      throw new Error("Invalid phone number or MPIN.");
+    const result = await apiRequest("/auth/login-mpin/", {
+      method: "POST",
+      body: { phone_number: phone, mpin },
+      auth: false,
+    });
+    setTokens({ access: result.access, refresh: result.refresh });
+    const normalized = normalizeUser(result.user);
+    persistUser(normalized);
+    return normalized;
+  };
+
+  /** Called right after loginWithPassword, using the token it stashed. */
+  const setMpin = async (mpin, confirmMpin) => {
+    if (!mpinSetupTokenRef.current) {
+      throw new Error("Your session expired. Please sign in again.");
     }
-    persistUser(demoUser);
-    return demoUser;
+    const result = await apiRequest("/auth/set-mpin/", {
+      method: "POST",
+      body: {
+        mpin_setup_token: mpinSetupTokenRef.current,
+        mpin,
+        confirm_mpin: confirmMpin,
+      },
+      auth: false,
+    });
+    mpinSetupTokenRef.current = null;
+    setTokens({ access: result.access, refresh: result.refresh });
+    const normalized = normalizeUser(result.user);
+    persistUser(normalized);
+    return normalized;
   };
 
-  /** Called right after loginWithPassword, while the demo session is still fresh. */
-  const setMpin = async () => {
-    await wait();
-    const updated = { ...user, has_mpin: true };
-    DEMO_USERS[updated.phone_number] = updated;
-    persistUser(updated);
-    return updated;
+  /** Mid-session re-verification for sensitive actions (Opening/Closing Stock save, Adjustments, ...). */
+  const verifyMpin = async (mpin) => {
+    const result = await apiRequest("/auth/verify-mpin/", {
+      method: "POST",
+      body: { mpin },
+    });
+    return result.valid;
   };
 
-  /** Mid-session re-verification for sensitive actions — always succeeds in demo mode. */
-  const verifyMpin = async () => {
-    await wait();
-    return "demo-mpin-token";
+  const changePassword = (oldPassword, newPassword, confirmNewPassword) =>
+    apiRequest("/auth/change-password/", {
+      method: "POST",
+      body: { old_password: oldPassword, new_password: newPassword, confirm_new_password: confirmNewPassword },
+    });
+
+  const changeMpin = (currentMpin, newMpin, confirmNewMpin) =>
+    apiRequest("/auth/change-mpin/", {
+      method: "POST",
+      body: { current_mpin: currentMpin, new_mpin: newMpin, confirm_new_mpin: confirmNewMpin },
+    });
+
+  /** Self-edit of full_name/email — persists to the backend and updates the
+   * shared user object so Navbar, greetings, etc. reflect it immediately,
+   * without needing a page refresh. */
+  const updateProfile = async (fullName, email) => {
+    const result = await apiRequest("/profile/", {
+      method: "PATCH",
+      body: { full_name: fullName, email },
+    });
+    const normalized = normalizeUser(result);
+    persistUser(normalized);
+    return normalized;
   };
 
   const logout = () => {
+    const raw = localStorage.getItem("luxora_tokens");
+    const refresh = raw ? JSON.parse(raw)?.refresh : null;
+
+    // Clear local session immediately so navigation to /login is instant —
+    // blacklisting the refresh token server-side is best-effort in the background.
+    clearTokens();
     setUser(null);
     localStorage.removeItem(USER_KEY);
+
+    if (refresh) {
+      apiRequest("/auth/logout/", { method: "POST", body: { refresh }, auth: false }).catch(() => {});
+    }
   };
+
+  // apiRequest fires this the moment a request can't be recovered with a
+  // refresh (expired session, or an Admin deactivated this account — the
+  // refresh endpoint itself now rejects deactivated users). Clearing `user`
+  // here is what makes every ProtectedRoute redirect to /login on its own,
+  // without each page needing to know anything about auth failures.
+  useEffect(() => {
+    const onSessionExpired = () => {
+      setUser(null);
+      localStorage.removeItem(USER_KEY);
+    };
+    window.addEventListener("auth:session-expired", onSessionExpired);
+    return () => window.removeEventListener("auth:session-expired", onSessionExpired);
+  }, []);
+
+  // The cached `user` object (branch/role/name — everything pages like
+  // Reports, Profile, Items, Opening/Closing Stock read via `user.branch`)
+  // is otherwise only ever set at login. If an Admin reassigns this user's
+  // branch (or role) while they're already signed in, nothing tells their
+  // open session — it silently keeps showing the branch they logged in
+  // with, even though branch-scoped pages that hit their own endpoint
+  // (Staff Dashboard) already show the correct one. Re-pulling the profile
+  // here, on the same 60s cadence Dashboard already polls its own data on,
+  // keeps it in sync without every page needing its own refetch.
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancelled = false;
+    const refresh = () => {
+      apiRequest("/profile/")
+        .then((result) => {
+          if (!cancelled) persistUser(normalizeUser(result));
+        })
+        .catch(() => {});
+    };
+    refresh();
+    const interval = setInterval(refresh, 60000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [user?.id]);
 
   return (
     <AuthContext.Provider
@@ -90,9 +206,13 @@ export function AuthProvider({ children }) {
         loading,
         checkPhone,
         loginWithPassword,
+        forgotMpin,
         loginWithMpin,
         setMpin,
         verifyMpin,
+        changePassword,
+        changeMpin,
+        updateProfile,
         logout,
       }}
     >

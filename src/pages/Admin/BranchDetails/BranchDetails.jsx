@@ -1,10 +1,14 @@
+import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { ArrowLeft, Phone, Coins } from "lucide-react";
+import { ArrowLeft, Phone, Coins, Pencil, Check, X } from "lucide-react";
 import GlassCard from "../../../components/common/GlassCard";
 import SectionHeader from "../../../components/common/SectionHeader";
 import ChartWrapper, { goldLineOptions, donutOptions } from "../../../components/charts/ChartOptions";
-import { formatWeight, formatCurrency, goldRate, silverRate } from "../../../data/mockData";
-import { useData } from "../../../context/DataContext";
+import MpinDialog from "../../../components/common/MpinDialog";
+import { formatWeight, formatCurrency } from "../../../data/mockData";
+import { getBranchStock } from "../../../api/branches";
+import { adminEditOpeningStock } from "../../../api/stock";
+import { useToast } from "../../../context/ToastContext";
 
 const timelineOptions = {
   ...goldLineOptions,
@@ -12,13 +16,85 @@ const timelineOptions = {
 };
 const donutData = { ...donutOptions, labels: ["Gold", "Silver"], colors: ["#d4af37", "#cfcfcf"] };
 
+const EMPTY_SIDE = { weight: 0, quantity: 0, value: 0, categories: [] };
+
 export default function BranchDetails() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { branches } = useData();
-  const branch = branches.find((b) => b.id === id) || branches[0];
+  const toast = useToast();
+  const [data, setData] = useState(null);
+  const [notFound, setNotFound] = useState(false);
+  const [editingKey, setEditingKey] = useState(null); // `${groupId}-${categoryId}` or null
+  const [editValues, setEditValues] = useState({ quantity: "", weight: "", remark: "" });
+  const [saving, setSaving] = useState(false);
+  const [showMpin, setShowMpin] = useState(false);
+  const [pendingEdit, setPendingEdit] = useState(null); // { groupId, categoryId } awaiting MPIN
 
-  if (!branch) {
+  const loadStock = () =>
+    getBranchStock(id)
+      .then((result) => setData(result))
+      .catch(() => setNotFound(true));
+
+  useEffect(() => {
+    let cancelled = false;
+    getBranchStock(id)
+      .then((result) => {
+        if (!cancelled) setData(result);
+      })
+      .catch(() => {
+        if (!cancelled) setNotFound(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  const startEdit = (groupId, category) => {
+    setEditingKey(`${groupId}-${category.category_id}`);
+    setEditValues({ quantity: String(category.quantity), weight: String(category.weight), remark: "" });
+  };
+
+  const cancelEdit = () => {
+    setEditingKey(null);
+    setEditValues({ quantity: "", weight: "", remark: "" });
+    setPendingEdit(null);
+  };
+
+  // Save is a two-step gate: a remark is mandatory context for the audit
+  // trail (see Reports > Opening Stock Edit Log), and MPIN re-authorizes
+  // the actual write — same pattern as Closing Stock's save flow.
+  const requestSave = (groupId, categoryId) => {
+    if (!editValues.remark.trim()) {
+      toast("A remark is required before saving this correction", "error");
+      return;
+    }
+    setPendingEdit({ groupId, categoryId });
+    setShowMpin(true);
+  };
+
+  const completeSave = async () => {
+    if (!pendingEdit) return;
+    const { groupId, categoryId } = pendingEdit;
+    setSaving(true);
+    try {
+      await adminEditOpeningStock({
+        branch: id, group: groupId, category: categoryId,
+        quantity: Number(editValues.quantity) || 0, weight: Number(editValues.weight) || 0,
+        remark: editValues.remark.trim(),
+      });
+      toast("Opening stock updated successfully");
+      setShowMpin(false);
+      cancelEdit();
+      await loadStock();
+    } catch (err) {
+      toast(err.message || "Failed to update opening stock", "error");
+      setShowMpin(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (notFound) {
     return (
       <div className="lux-container">
         <div className="empty-state">Branch not found.</div>
@@ -26,19 +102,23 @@ export default function BranchDetails() {
     );
   }
 
-  const gold = branch.groups.find((g) => g.group === "Gold") || { weight: 0, quantity: 0, categories: [] };
-  const silver = branch.groups.find((g) => g.group === "Silver") || { weight: 0, quantity: 0, categories: [] };
-  const trendSeries = [1, 1.02, 0.99, 1.03, 1.05, 1.02, 1.06].map((mult) =>
-    Math.round(((gold.weight + silver.weight) / 10) * mult * 10) / 10
-  );
+  if (!data) {
+    return (
+      <div className="lux-container">
+        <div className="empty-state">Loading branch…</div>
+      </div>
+    );
+  }
 
-  // Same valuation formula as the Dashboard's Group-wise Stock Summary —
-  // gold priced per 10g, silver priced per gram — so figures match exactly.
-  const goldValue = Math.round(gold.weight * (goldRate / 10));
-  const silverValue = Math.round(silver.weight * silverRate);
-  const totalWeight = gold.weight + silver.weight;
-  const totalQuantity = gold.quantity + silver.quantity;
-  const totalValue = goldValue + silverValue;
+  const branch = data.branch;
+  const gold = data.gold || EMPTY_SIDE;
+  const silver = data.silver || EMPTY_SIDE;
+  const totalWeight = data.total.weight;
+  const totalQuantity = data.total.quantity;
+  const totalValue = data.total.value;
+  const trendSeries = [1, 1.02, 0.99, 1.03, 1.05, 1.02, 1.06].map((mult) =>
+    Math.round((totalWeight / 10) * mult * 10) / 10
+  );
 
   return (
     <div className="lux-container">
@@ -87,18 +167,18 @@ export default function BranchDetails() {
           <div>
             <div style={{ fontFamily: "var(--font-heading)", fontSize: "1.1rem", color: "var(--white)" }}>{branch.name}</div>
             <div style={{ fontSize: "0.76rem", color: "var(--muted)" }}>
-              Branch Code: <span style={{ color: "var(--gold)" }}>{branch.code}</span> · {branch.manager}
+              Branch Code: <span style={{ color: "var(--gold)" }}>{branch.code}</span> · {branch.manager_name || "No manager assigned"}
             </div>
           </div>
           <div className="d-flex gap-2 align-items-center" style={{ fontSize: "0.76rem", color: "var(--muted)" }}>
-            <Phone size={13} /> {branch.phone}
+            <Phone size={13} /> {branch.manager_phone || branch.phone || "—"}
           </div>
         </div>
 
-        {[gold, silver].map((group, gi) => {
-          const name = gi === 0 ? "Gold" : "Silver";
-          const value = gi === 0 ? goldValue : silverValue;
-          return (
+        {[
+          { name: "Gold", group: gold },
+          { name: "Silver", group: silver },
+        ].map(({ name, group }, gi) => (
             <div key={name} style={{ marginBottom: gi === 0 ? "1rem" : 0 }}>
               {/* Group header with totals */}
               <div
@@ -124,31 +204,111 @@ export default function BranchDetails() {
                   <div className="metal-row__stat">
                     <span className="metal-row__stat-label">Stock Value</span>
                     <span className="metal-row__stat-value" style={{ color: name === "Gold" ? "var(--gold)" : "var(--white)" }}>
-                      {formatCurrency(value)}
+                      {formatCurrency(group.value)}
                     </span>
                   </div>
                 </div>
               </div>
 
-              {/* Category rows for this group */}
-              <div className="data-table-head" style={{ gridTemplateColumns: "2fr 1fr 1fr" }}>
+              {/* Category rows for this group — Opening stock is editable
+                  here only: it's the one place an Admin can correct a
+                  figure Staff can no longer re-enter once declared. */}
+              <div className="data-table-head" style={{ gridTemplateColumns: "1.8fr 1fr 1fr 0.8fr" }}>
                 <span>Category</span>
                 <span>Quantity</span>
                 <span>Weight</span>
+                <span>Opening Stock</span>
               </div>
-              {group.categories.map((c) => (
-                <div key={c.category} className="inventory-row" style={{ gridTemplateColumns: "2fr 1fr 1fr" }}>
-                  <div className="inventory-row__value" data-label="Category" style={{ color: "var(--white)" }}>{c.category}</div>
-                  <div className="inventory-row__value" data-label="Quantity">{c.quantity}</div>
-                  <div className="inventory-row__value" data-label="Weight">{formatWeight(c.weight)}</div>
-                </div>
-              ))}
+              {group.categories.map((c) => {
+                const key = `${group.group_id}-${c.category_id}`;
+                const isEditing = editingKey === key;
+                return (
+                  <div key={c.category}>
+                    <div className="inventory-row" style={{ gridTemplateColumns: "1.8fr 1fr 1fr 0.8fr" }}>
+                      <div className="inventory-row__value" data-label="Category" style={{ color: "var(--white)" }}>{c.category}</div>
+                      {isEditing ? (
+                        <>
+                          <div className="inventory-row__value" data-label="Quantity">
+                            <input
+                              className="glass-input"
+                              type="number"
+                              min="0"
+                              value={editValues.quantity}
+                              onChange={(e) => setEditValues((v) => ({ ...v, quantity: e.target.value }))}
+                              style={{ width: "100%" }}
+                            />
+                          </div>
+                          <div className="inventory-row__value" data-label="Weight">
+                            <input
+                              className="glass-input"
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={editValues.weight}
+                              onChange={(e) => setEditValues((v) => ({ ...v, weight: e.target.value }))}
+                              style={{ width: "100%" }}
+                            />
+                          </div>
+                          <div className="inventory-row__value d-flex gap-2" data-label="Opening Stock">
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              style={{ color: "var(--success, #2ecc71)" }}
+                              onClick={() => requestSave(group.group_id, c.category_id)}
+                              disabled={saving}
+                              aria-label="Save"
+                            >
+                              <Check size={15} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={cancelEdit}
+                              disabled={saving}
+                              aria-label="Cancel"
+                            >
+                              <X size={15} />
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="inventory-row__value" data-label="Quantity">{c.quantity}</div>
+                          <div className="inventory-row__value" data-label="Weight">{formatWeight(c.weight)}</div>
+                          <div className="inventory-row__value" data-label="Opening Stock">
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={() => startEdit(group.group_id, c)}
+                              aria-label={`Edit opening stock for ${c.category}`}
+                              title="Edit opening stock"
+                            >
+                              <Pencil size={14} color="var(--gold)" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                    {isEditing && (
+                      <div style={{ padding: "0 0 0.6rem" }}>
+                        <input
+                          className="glass-input"
+                          type="text"
+                          placeholder="Remark for this correction (required)"
+                          value={editValues.remark}
+                          onChange={(e) => setEditValues((v) => ({ ...v, remark: e.target.value }))}
+                          style={{ width: "100%" }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
               {group.categories.length === 0 && (
                 <div className="empty-state" style={{ padding: "0.75rem" }}>No {name.toLowerCase()} stock recorded yet.</div>
               )}
             </div>
-          );
-        })}
+        ))}
 
         {/* Total — combined Gold + Silver, same layout as the Dashboard's
             Group-wise Stock Summary total row */}
@@ -180,6 +340,14 @@ export default function BranchDetails() {
           </div>
         </div>
       </GlassCard>
+
+      <MpinDialog
+        open={showMpin}
+        title="Authorize Opening Stock Correction"
+        subtitle="Enter your MPIN to save this correction."
+        onClose={() => setShowMpin(false)}
+        onSuccess={completeSave}
+      />
 
       {/* Charts — below the stock breakdown */}
       <div className="row g-3">

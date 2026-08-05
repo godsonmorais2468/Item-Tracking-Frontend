@@ -1,109 +1,62 @@
-import { useEffect, useRef, useState } from "react";
-import { Save, SlidersHorizontal, ArrowUp, ArrowDown, ChevronDown } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Save, SlidersHorizontal, ArrowUp, ArrowDown } from "lucide-react";
 import PageHero from "../../../components/hero/PageHero";
 import GlassCard from "../../../components/common/GlassCard";
 import SectionHeader from "../../../components/common/SectionHeader";
 import Button from "../../../components/buttons/Button";
 import MpinDialog from "../../../components/common/MpinDialog";
+import FieldDropdown from "../../../components/common/FieldDropdown";
 import { formatCurrency } from "../../../data/mockData";
-import { useData } from "../../../context/DataContext";
+import { listItemGroups, listCategories } from "../../../api/inventory";
+import { listAdjustments, createAdjustment } from "../../../api/stock";
 import { useToast } from "../../../context/ToastContext";
 
-// Same custom dropdown design used on Opening Stock / Closing Stock.
-function FieldDropdown({ value, onChange, options, placeholder }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef(null);
-
-  useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (ref.current && !ref.current.contains(e.target)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  const selectedLabel = options.find((o) => o.value === value)?.label;
-
-  return (
-    <div className="custom-select" ref={ref}>
-      <button
-        type="button"
-        className={`custom-select__trigger glass-input ${open ? "is-open" : ""}`}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span className={selectedLabel ? "" : "custom-select__placeholder"}>
-          {selectedLabel || placeholder}
-        </span>
-        <ChevronDown size={16} className="custom-select__chevron" />
-      </button>
-      {open && (
-        <div className="custom-select__panel">
-          {options.length === 0 && <div className="custom-select__empty">No options available</div>}
-          {options.map((opt) => (
-            <div
-              key={opt.value}
-              className={`custom-select__option ${opt.value === value ? "is-selected" : ""}`}
-              onClick={() => {
-                onChange(opt.value);
-                setOpen(false);
-              }}
-            >
-              {opt.label}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-const initialHistory = [
-  { id: "a1", category: "Ring", group: "Diamond", type: "Increase", qty: 2, weight: 9.64, value: 60200, reason: "New stock arrival", date: "16 Jul 09:42" },
-  { id: "a2", category: "Earrings", group: "Emerald", type: "Decrease", qty: -1, weight: -3.6, value: -18600, reason: "Damaged in display", date: "15 Jul 16:18" },
-  { id: "a3", category: "Chain", group: "Gold", type: "Increase", qty: 1, weight: 22.4, value: 139940, reason: "Transfer from Mumbai", date: "14 Jul 11:03" },
-  { id: "a4", category: "Bangle", group: "Gold", type: "Decrease", qty: -1, weight: -18.6, value: -116200, reason: "Quality issue", date: "13 Jul 14:27" },
-];
-
-// Flat rate per gram used only when no item-level value/weight exists (category/group has no fixed value like an item did).
-const FALLBACK_RATE_PER_GRAM = 6000;
-
 export default function Adjustments() {
-  const { categories, itemGroups, rates, goldRate, silverRate } = useData();
   const toast = useToast();
 
-  const categoryOptions = (categories || [])
-    .filter((c) => (c.status || "Active") === "Active")
-    .map((c) => ({ value: c.name, label: c.name }));
+  const [itemGroups, setItemGroups] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [history, setHistory] = useState([]);
+  const [locked, setLocked] = useState(false);
+  const [loading, setLoading] = useState(true);
 
-  const groupOptions = (itemGroups || []).map((g) => ({ value: g.name, label: g.name }));
-
-  // Look up today's per-gram rate for the selected group, same source Dashboard reads.
-  // Tries a few common shapes since the exact rates field name wasn't given — adjust the
-  // lookups below to match your actual DataContext field if none of these hit.
-  const getRatePerGram = (groupName) => {
-    const groupObj = (itemGroups || []).find((g) => g.name === groupName);
-    const code = groupObj?.code?.toLowerCase();
-    const name = groupName?.toLowerCase();
-
-    if (rates) {
-      if (code && rates[code] != null) return Number(rates[code]);
-      if (name && rates[name] != null) return Number(rates[name]);
-    }
-    if (name === "gold" && goldRate != null) return Number(goldRate);
-    if (name === "silver" && silverRate != null) return Number(silverRate);
-
-    return FALLBACK_RATE_PER_GRAM;
-  };
+  const categoryOptions = categories.map((c) => ({ value: c.id, label: c.name }));
+  const groupOptions = itemGroups.map((g) => ({ value: g.id, label: g.name }));
 
   const emptyForm = { category: "", group: "", type: "Increase", qty: "", weight: "", reason: "" };
-  const [history, setHistory] = useState(initialHistory);
   const [form, setForm] = useState(emptyForm);
   const [showMpin, setShowMpin] = useState(false);
 
+  const loadAll = async () => {
+    setLoading(true);
+    try {
+      const [groupsData, categoriesData, historyData] = await Promise.all([
+        listItemGroups(),
+        listCategories({ status: "Active" }),
+        listAdjustments(),
+      ]);
+      setItemGroups(groupsData);
+      setCategories(categoriesData);
+      setHistory(historyData.entries || []);
+      setLocked(!!historyData.locked);
+    } catch (err) {
+      toast(err.message || "Failed to load adjustments", "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (locked) {
+      toast("Adjustments are locked until tomorrow — closing stock has already been recorded today.", "error");
+      return;
+    }
     if (!form.category || !form.group) {
       toast("Please select category and group", "error");
       return;
@@ -115,29 +68,29 @@ export default function Adjustments() {
     setShowMpin(true);
   };
 
-  const completeAdjustment = () => {
+  const completeAdjustment = async () => {
     const sign = form.type === "Increase" ? 1 : -1;
-    const qty = Math.abs(Number(form.qty)) * sign;
-    const weight = Math.abs(Number(form.weight) || 0) * sign;
-    const ratePerGram = getRatePerGram(form.group);
-    setHistory((prev) => [
-      {
-        id: `a${Date.now()}`,
-        category: form.category,
-        group: form.group,
-        type: form.type,
-        qty,
-        weight,
-        value: Math.round(weight * ratePerGram),
+    try {
+      await createAdjustment({
+        group: Number(form.group),
+        category: Number(form.category),
+        quantity_delta: Math.abs(Number(form.qty)) * sign,
+        weight_delta: Math.abs(Number(form.weight) || 0) * sign,
         reason: form.reason,
-        date: "Just now",
-      },
-      ...prev,
-    ]);
-    setShowMpin(false);
-    setForm(emptyForm);
-    toast("Adjustment Recorded Successfully");
+      });
+      setShowMpin(false);
+      setForm(emptyForm);
+      toast("Adjustment Recorded Successfully");
+      await loadAll();
+    } catch (err) {
+      toast(err.message || "Failed to record adjustment", "error");
+      setShowMpin(false);
+    }
   };
+
+  const totalIncreases = history.filter((a) => a.quantity_delta > 0).length;
+  const totalDecreases = history.filter((a) => a.quantity_delta < 0).length;
+  const netAdjustment = history.reduce((sum, a) => sum + Number(a.value_delta), 0);
 
   return (
     <div className="lux-container adjustments-page">
@@ -151,17 +104,14 @@ export default function Adjustments() {
         <div className="col-lg-7">
           <GlassCard>
             <SectionHeader title="New Adjustment" subtitle="Record a stock adjustment" action={<SlidersHorizontal size={18} color="var(--gold)" />} />
+            {locked && (
+              <p style={{ fontSize: "0.82rem", color: "var(--danger)", background: "rgba(231,76,60,0.1)", border: "1px solid rgba(231,76,60,0.3)", borderRadius: 8, padding: "0.6rem 0.9rem", marginBottom: "1rem" }}>
+                Closing stock has already been recorded today — Adjustments unlock again tomorrow.
+              </p>
+            )}
+            <fieldset disabled={locked} style={{ border: "none", padding: 0, margin: 0, opacity: locked ? 0.5 : 1 }}>
             <form onSubmit={handleSubmit}>
               <div className="form-grid-2 adj-form-grid mb-3">
-                <div>
-                  <label className="form-label-lux">Category</label>
-                  <FieldDropdown
-                    value={form.category}
-                    onChange={(v) => setForm({ ...form, category: v })}
-                    options={categoryOptions}
-                    placeholder="Select Category"
-                  />
-                </div>
                 <div>
                   <label className="form-label-lux">Group</label>
                   <FieldDropdown
@@ -169,32 +119,47 @@ export default function Adjustments() {
                     onChange={(v) => setForm({ ...form, group: v })}
                     options={groupOptions}
                     placeholder="Select Group"
+                    ariaLabel="Group"
+                  />
+                </div>
+                <div>
+                  <label className="form-label-lux">Category</label>
+                  <FieldDropdown
+                    value={form.category}
+                    onChange={(v) => setForm({ ...form, category: v })}
+                    options={categoryOptions}
+                    placeholder="Select Category"
+                    ariaLabel="Category"
                   />
                 </div>
               </div>
               <div className="form-grid-2 adj-form-grid mb-3">
                 <div>
-                  <label className="form-label-lux">Adjustment Type</label>
-                  <select className="glass-input glass-select" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>
-                    <option value="Increase">Increase (+)</option>
-                    <option value="Decrease">Decrease (-)</option>
-                  </select>
+                  <label className="form-label-lux" htmlFor="adj-type">Adjustment Type</label>
+                  <FieldDropdown
+                    ariaLabel="Adjustment Type"
+                    placeholder="Select Type"
+                    value={form.type}
+                    onChange={(v) => setForm({ ...form, type: v })}
+                    options={[{ value: "Increase", label: "Increase (+)" }, { value: "Decrease", label: "Decrease (-)" }]}
+                  />
                 </div>
                 <div>
-                  <label className="form-label-lux">Quantity Change</label>
-                  <input className="glass-input" type="number" min="0" placeholder="0" value={form.qty} onChange={(e) => setForm({ ...form, qty: e.target.value })} required />
+                  <label className="form-label-lux" htmlFor="adj-qty">Quantity Change</label>
+                  <input id="adj-qty" className="glass-input" type="number" min="0" placeholder="0" value={form.qty} onChange={(e) => setForm({ ...form, qty: e.target.value })} required />
                 </div>
               </div>
               <div className="form-grid-2 adj-form-grid mb-3">
                 <div>
-                  <label className="form-label-lux">Weight Change (g)</label>
-                  <input className="glass-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.weight} onChange={(e) => setForm({ ...form, weight: e.target.value })} />
+                  <label className="form-label-lux" htmlFor="adj-weight">Weight Change (g)</label>
+                  <input id="adj-weight" className="glass-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.weight} onChange={(e) => setForm({ ...form, weight: e.target.value })} />
                 </div>
                 <div />
               </div>
               <div className="mb-4">
-                <label className="form-label-lux">Reason</label>
+                <label className="form-label-lux" htmlFor="adj-reason">Reason</label>
                 <textarea
+                  id="adj-reason"
                   className="glass-input"
                   rows={2}
                   placeholder="Explain the adjustment reason..."
@@ -208,6 +173,7 @@ export default function Adjustments() {
                 Submit Adjustment
               </Button>
             </form>
+            </fieldset>
           </GlassCard>
         </div>
 
@@ -223,7 +189,7 @@ export default function Adjustments() {
                   <div>
                     <div className="branch-stat__label">Total Increases</div>
                     <div className="font-number" style={{ fontSize: "1.3rem", color: "var(--success)" }}>
-                      {history.filter((a) => a.type === "Increase").length}
+                      {totalIncreases}
                     </div>
                   </div>
                 </div>
@@ -236,7 +202,7 @@ export default function Adjustments() {
                   <div>
                     <div className="branch-stat__label">Total Decreases</div>
                     <div className="font-number" style={{ fontSize: "1.3rem", color: "var(--danger)" }}>
-                      {history.filter((a) => a.type === "Decrease").length}
+                      {totalDecreases}
                     </div>
                   </div>
                 </div>
@@ -249,7 +215,7 @@ export default function Adjustments() {
                   <div>
                     <div className="branch-stat__label">Net Adjustment</div>
                     <div className="font-number text-gold" style={{ fontSize: "1.3rem" }}>
-                      {formatCurrency(history.reduce((sum, a) => sum + a.value, 0))}
+                      {formatCurrency(netAdjustment)}
                     </div>
                   </div>
                 </div>
@@ -263,36 +229,44 @@ export default function Adjustments() {
         <SectionHeader title="Adjustment History" subtitle="Recent stock adjustments" />
         <div className="adj-table-wrap">
           <div className="data-table-head adj-grid-cols">
-            <span>Category</span>
             <span>Group</span>
+            <span>Category</span>
             <span>Type</span>
             <span>Qty</span>
             <span>Value</span>
             <span>Reason</span>
             <span>Date</span>
           </div>
-          {history.map((a) => (
-            <div
-              key={a.id}
-              className="inventory-row adj-grid-cols"
-            >
-              <div className="inventory-row__name" data-label="Category">{a.category}</div>
-              <div className="inventory-row__value" data-label="Group">{a.group}</div>
-              <div data-label="Type">
-                <span className={`badge-lux ${a.type === "Increase" ? "badge-lux--success" : "badge-lux--danger"}`}>
-                  {a.type}
-                </span>
+          {!loading && history.map((a) => {
+            const type = a.quantity_delta >= 0 ? "Increase" : "Decrease";
+            return (
+              <div
+                key={a.id}
+                className="inventory-row adj-grid-cols"
+              >
+                <div className="inventory-row__value" data-label="Group">{a.group_name}</div>
+                <div className="inventory-row__name" data-label="Category">{a.category_name}</div>
+                <div data-label="Type">
+                  <span className={`badge-lux ${type === "Increase" ? "badge-lux--success" : "badge-lux--danger"}`}>
+                    {type}
+                  </span>
+                </div>
+                <div className="inventory-row__value" data-label="Qty" style={{ color: a.quantity_delta >= 0 ? "var(--success)" : "var(--danger)" }}>
+                  {a.quantity_delta > 0 ? "+" : ""}{a.quantity_delta}
+                </div>
+                <div className="inventory-row__value" data-label="Value" style={{ color: Number(a.value_delta) >= 0 ? "var(--gold)" : "var(--danger)" }}>
+                  {formatCurrency(Math.abs(Number(a.value_delta)))}
+                </div>
+                <div className="inventory-row__value adj-reason" data-label="Reason">{a.reason}</div>
+                <div className="inventory-row__value adj-date" data-label="Date">
+                  {new Date(a.created_at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                </div>
               </div>
-              <div className="inventory-row__value" data-label="Qty" style={{ color: a.qty >= 0 ? "var(--success)" : "var(--danger)" }}>
-                {a.qty > 0 ? "+" : ""}{a.qty}
-              </div>
-              <div className="inventory-row__value" data-label="Value" style={{ color: a.value >= 0 ? "var(--gold)" : "var(--danger)" }}>
-                {formatCurrency(Math.abs(a.value))}
-              </div>
-              <div className="inventory-row__value adj-reason" data-label="Reason">{a.reason}</div>
-              <div className="inventory-row__value adj-date" data-label="Date">{a.date}</div>
-            </div>
-          ))}
+            );
+          })}
+          {!loading && history.length === 0 && (
+            <div className="stock-empty">No adjustments recorded yet.</div>
+          )}
         </div>
       </GlassCard>
 
@@ -316,9 +290,16 @@ export default function Adjustments() {
           overflow-x: hidden;
         }
 
+        .stock-empty {
+          padding: 1.25rem 0.5rem;
+          opacity: 0.6;
+          font-size: 0.85rem;
+          text-align: center;
+        }
+
         .adjustments-page .adj-grid-cols {
           display: grid !important;
-          grid-template-columns: 1.4fr 1.2fr 1fr 0.8fr 1fr 1.8fr 1.3fr;
+          grid-template-columns: 1.2fr 1.4fr 1fr 0.8fr 1fr 1.8fr 1.3fr;
           width: 100%;
         }
 
@@ -409,7 +390,7 @@ export default function Adjustments() {
 
         @media (max-width: 1024px) {
           .adjustments-page .adj-grid-cols {
-            grid-template-columns: 1.3fr 1fr 0.9fr 0.6fr 0.9fr 1.5fr 1.1fr !important;
+            grid-template-columns: 1fr 1.3fr 0.9fr 0.6fr 0.9fr 1.5fr 1.1fr !important;
             font-size: 0.88rem;
           }
         }

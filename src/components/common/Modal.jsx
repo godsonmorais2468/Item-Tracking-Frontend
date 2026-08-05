@@ -1,8 +1,32 @@
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { X } from "lucide-react";
 
 export default function Modal({ open, title, subtitle, onClose, children, width = 480 }) {
+  // AnimatePresence normally unmounts this after its own exit transition —
+  // but under React 18 StrictMode in dev it can occasionally get stuck
+  // mid-exit, leaving an invisible (opacity:0) overlay with pointer-events
+  // still active permanently in the DOM, silently blocking every click on
+  // the page. This backstop forces the real unmount slightly after the
+  // longest exit transition below (0.3s) so that never lasts more than a
+  // fraction of a second, regardless of what framer-motion's internal
+  // completion callback does.
+  const [mounted, setMounted] = useState(open);
+  const timeoutRef = useRef(null);
+
+  useEffect(() => {
+    clearTimeout(timeoutRef.current);
+    if (open) {
+      setMounted(true);
+    } else {
+      timeoutRef.current = setTimeout(() => setMounted(false), 350);
+    }
+    return () => clearTimeout(timeoutRef.current);
+  }, [open]);
+
+  if (!mounted) return null;
+
   return createPortal(
     <AnimatePresence>
       {open && (

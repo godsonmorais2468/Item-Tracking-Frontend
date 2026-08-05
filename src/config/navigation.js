@@ -1,4 +1,4 @@
-import { LayoutDashboard, Building2, PlusCircle, Users, UserPlus, Layers, Tags, BarChart3, PackageOpen, PackageCheck, SlidersHorizontal, User } from "lucide-react";
+import { LayoutDashboard, Building2, PlusCircle, Users, UserPlus, Layers, Tags, BarChart3, PackageOpen, PackageCheck, SlidersHorizontal, User, Settings as SettingsIcon } from "lucide-react";
 
 export const adminNav= [
   {
@@ -34,6 +34,12 @@ export const adminNav= [
       { label: "Reports", path: "/admin/reports", icon: BarChart3 },
     ],
   },
+  {
+    label: "System",
+    items: [
+      { label: "Settings", path: "/admin/settings", icon: SettingsIcon },
+    ],
+  },
 ];
 
 // Curated for the mobile bottom nav — 5 primary tabs (Apple HIG max) plus an
@@ -52,6 +58,7 @@ export const adminBottomNav = {
     { label: "Add Branch", path: "/admin/branches/add", icon: PlusCircle },
     { label: "Register User", path: "/admin/users/register", icon: UserPlus },
     { label: "Manage Users", path: "/admin/users/manage", icon: Users },
+    { label: "Settings", path: "/admin/settings", icon: SettingsIcon },
   ],
 };
 

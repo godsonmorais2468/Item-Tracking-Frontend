@@ -950,3 +950,82 @@
   padding-top: 0.85rem;
   border-radius: 0;
 }
+
+/* FieldDropdown (components/common/FieldDropdown.jsx) — global so every
+   page using it renders a solid, styled panel. Previously only defined
+   locally inside OpeningStock/ClosingStock/Adjustments' own <style>
+   blocks, so any other page using the same component got an unstyled,
+   see-through panel (no background/border) since the component itself
+   ships no CSS and nothing global backed it. */
+.custom-select {
+  position: relative;
+}
+
+.custom-select__trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  text-align: left;
+  font-weight: 600;
+}
+
+.custom-select__trigger.is-open {
+  border-color: var(--gold);
+}
+
+.custom-select__trigger.is-disabled,
+.custom-select__trigger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.custom-select__placeholder {
+  opacity: 0.5;
+  font-weight: 400;
+}
+
+.custom-select__chevron {
+  opacity: 0.7;
+  flex-shrink: 0;
+  margin-left: 0.5rem;
+}
+
+.custom-select__panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  background: #14120d;
+  border: 1px solid var(--gold-soft, rgba(212, 175, 55, 0.3));
+  border-radius: 10px;
+  overflow: hidden;
+  max-height: 260px;
+  overflow-y: auto;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.custom-select__option {
+  padding: 0.6rem 0.9rem;
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: #f2ede3;
+  cursor: pointer;
+}
+
+.custom-select__option:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.custom-select__option.is-selected {
+  background: #2563eb;
+  color: #fff;
+}
+
+.custom-select__empty {
+  padding: 0.6rem 0.9rem;
+  font-size: 0.85rem;
+  opacity: 0.5;
+}

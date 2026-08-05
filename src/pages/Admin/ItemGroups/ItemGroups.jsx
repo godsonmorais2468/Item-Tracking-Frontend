@@ -1,21 +1,35 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Plus, Layers, Pencil, Trash2, Save, X, Check } from "lucide-react";
 import PageHero from "../../../components/hero/PageHero";
 import GlassCard from "../../../components/common/GlassCard";
 import Button from "../../../components/buttons/Button";
 import Modal from "../../../components/common/Modal";
-import { useData } from "../../../context/DataContext";
 import { useToast } from "../../../context/ToastContext";
+import { useHighlightFromQuery } from "../../../hooks/useHighlightFromQuery";
+import { listItemGroups, createItemGroup, updateItemGroup, deleteItemGroup } from "../../../api/inventory";
 
 const emptyForm = { name: "", code: "" };
 
 export default function ItemGroups() {
-  const { itemGroups, setItemGroups } = useData();
   const toast = useToast();
+  useHighlightFromQuery();
+  const [itemGroups, setItemGroups] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [form, setForm] = useState(emptyForm);
+
+  const refresh = () =>
+    listItemGroups()
+      .then(setItemGroups)
+      .catch(() => toast("Couldn't load item groups", "error"))
+      .finally(() => setLoading(false));
+
+  useEffect(() => {
+    refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const openAdd = () => {
     setEditingId(null);
@@ -29,27 +43,37 @@ export default function ItemGroups() {
     setModalOpen(true);
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!form.name.trim() || !form.code.trim()) {
       toast("Group name and code are required", "error");
       return;
     }
-    if (editingId) {
-      setItemGroups((prev) => prev.map((g) => (g.id === editingId ? { ...g, ...form } : g)));
-      toast("Group Updated Successfully");
-    } else {
-      setItemGroups((prev) => [...prev, { id: `ig${Date.now()}`, ...form }]);
-      toast("Group Added Successfully");
+    try {
+      if (editingId) {
+        await updateItemGroup(editingId, form);
+        toast("Group Updated Successfully");
+      } else {
+        await createItemGroup(form);
+        toast("Group Added Successfully");
+      }
+      setModalOpen(false);
+      setEditingId(null);
+      setForm(emptyForm);
+      refresh();
+    } catch (err) {
+      toast(err.message || "Failed to save item group.", "error");
     }
-    setModalOpen(false);
-    setEditingId(null);
-    setForm(emptyForm);
   };
 
-  const handleDelete = (id) => {
-    setItemGroups((prev) => prev.filter((g) => g.id !== id));
-    setConfirmDeleteId(null);
-    toast("Group Deleted Successfully");
+  const handleDelete = async (id) => {
+    try {
+      await deleteItemGroup(id);
+      setConfirmDeleteId(null);
+      toast("Group Deleted Successfully");
+      refresh();
+    } catch (err) {
+      toast(err.message || "Failed to delete item group.", "error");
+    }
   };
 
   return (
@@ -106,9 +130,11 @@ export default function ItemGroups() {
           <span>Group Code</span>
           <span>Actions</span>
         </div>
-        {itemGroups.map((g) => (
+        {loading && <div className="empty-state">Loading item groups…</div>}
+        {!loading && itemGroups.map((g) => (
           <div
             key={g.id}
+            id={`row-${g.id}`}
             className="inventory-row"
             style={{ gridTemplateColumns: "2fr 2fr 1fr" }}
           >
@@ -134,7 +160,14 @@ export default function ItemGroups() {
                   <button className="icon-btn" onClick={() => openEdit(g)} aria-label="Edit">
                     <Pencil size={15} />
                   </button>
-                  <button className="icon-btn" style={{ color: "var(--danger)" }} onClick={() => setConfirmDeleteId(g.id)} aria-label="Delete">
+                  <button
+                    className="icon-btn"
+                    style={{ color: g.in_use ? "var(--muted)" : "var(--danger)", opacity: g.in_use ? 0.5 : 1, cursor: g.in_use ? "not-allowed" : "pointer" }}
+                    onClick={() => !g.in_use && setConfirmDeleteId(g.id)}
+                    disabled={g.in_use}
+                    aria-label="Delete"
+                    title={g.in_use ? "Cannot delete: still in use" : "Delete"}
+                  >
                     <Trash2 size={15} />
                   </button>
                 </>
@@ -142,7 +175,7 @@ export default function ItemGroups() {
             </div>
           </div>
         ))}
-        {itemGroups.length === 0 && <div className="empty-state">No item groups yet.</div>}
+        {!loading && itemGroups.length === 0 && <div className="empty-state">No item groups yet.</div>}
       </GlassCard>
 
       {/* Add / Edit — centered modal popup */}
@@ -154,12 +187,12 @@ export default function ItemGroups() {
       >
         <div className="form-grid-2 mb-3">
           <div>
-            <label className="form-label-lux">Group Name</label>
-            <input className="glass-input" placeholder="e.g. Gold" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            <label className="form-label-lux" htmlFor="group-name">Group Name</label>
+            <input id="group-name" className="glass-input" placeholder="e.g. Gold" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
           </div>
           <div>
-            <label className="form-label-lux">Group Code</label>
-            <input className="glass-input" placeholder="e.g. GLD" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />
+            <label className="form-label-lux" htmlFor="group-code">Group Code</label>
+            <input id="group-code" className="glass-input" placeholder="e.g. GLD" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} />
           </div>
         </div>
         <div className="d-flex gap-2 justify-content-end">

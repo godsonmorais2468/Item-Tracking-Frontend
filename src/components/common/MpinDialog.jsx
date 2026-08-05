@@ -1,14 +1,16 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Delete, Check, X } from "lucide-react";
-
-const CORRECT_MPIN = "2468";
+import { useAuth } from "../../context/AuthContext";
 
 export default function MpinDialog({
   open, title, subtitle = "Enter your 4-digit secure MPIN to authorize this action.", onSuccess, onClose, }) {
+  const { verifyMpin } = useAuth();
   const [input, setInput] = useState("");
   const [error, setError] = useState(false);
+  const [errorMessage, setErrorMessage] = useState("Invalid MPIN. Try again.");
   const [success, setSuccess] = useState(false);
+  const [checking, setChecking] = useState(false);
 
   // Keep the latest onSuccess without making it a dependency of the timer
   // effect below — an inline arrow function from the parent gets a new
@@ -22,7 +24,7 @@ export default function MpinDialog({
   // functional updates, so rapid successive keys can never clobber each other.
   const handleKey = useCallback(
     (key) => {
-      if (success) return;
+      if (success || checking) return;
       setError(false);
       if (key === "del") {
         setInput((p) => p.slice(0, -1));
@@ -30,25 +32,55 @@ export default function MpinDialog({
       }
       setInput((p) => (p.length >= 4 ? p : p + key));
     },
-    [success]
+    [success, checking]
   );
 
-  // Checks the code once the 4th digit lands. Deliberately does NOT depend
-  // on `success` — setting it here would re-run this same effect and its
-  // cleanup would cancel the success timer before it ever fires.
+  // Checks the code against the real backend once the 4th digit lands.
+  // Deliberately does NOT depend on `success` — setting it here would
+  // re-run this same effect and its cleanup would cancel the success
+  // timer before it ever fires. `cancelled` guards against the input
+  // changing (or the dialog closing) again before the request resolves.
   useEffect(() => {
     if (input.length !== 4) return;
-    if (input === CORRECT_MPIN) {
-      setSuccess(true);
-      return;
-    }
-    setError(true);
-    const t = setTimeout(() => {
-      setInput("");
-      setError(false);
-    }, 700);
-    return () => clearTimeout(t);
-  }, [input]);
+    let cancelled = false;
+
+    (async () => {
+      setChecking(true);
+      let valid = false;
+      let message = "Invalid MPIN. Try again.";
+      try {
+        valid = await verifyMpin(input);
+      } catch (err) {
+        valid = false;
+        // A thrown error means the *request itself* failed (expired
+        // session, network down, server error) — not that the 4 digits
+        // were wrong. Surface that distinctly instead of calling it an
+        // "invalid MPIN", which would send the user chasing the wrong fix.
+        message = err?.status === 401
+          ? "Your session expired. Please sign in again."
+          : err?.message || "Couldn't verify MPIN. Check your connection and try again.";
+      }
+      if (cancelled) return;
+      setChecking(false);
+
+      if (valid) {
+        setSuccess(true);
+        return;
+      }
+      setErrorMessage(message);
+      setError(true);
+      setTimeout(() => {
+        if (!cancelled) {
+          setInput("");
+          setError(false);
+        }
+      }, 700);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [input, verifyMpin]);
 
   // Runs exactly once when `success` flips true.
   useEffect(() => {
@@ -176,7 +208,7 @@ export default function MpinDialog({
                   </div>
                   {error && (
                     <p style={{ color: "var(--danger)", fontSize: "0.8rem", marginBottom: 12 }}>
-                      Invalid MPIN. Try again.
+                      {errorMessage}
                     </p>
                   )}
                   <div className = "mpin-keypad">
@@ -202,7 +234,7 @@ export default function MpinDialog({
                     </button>
                   </div>
                   <p style={{ marginTop: 14, fontSize: "0.7rem", color: "var(--muted-dark)" }}>
-                    Type, paste, or tap the keypad · Demo MPIN: 2468
+                    {checking ? "Verifying…" : "Type, paste, or tap the keypad"}
                   </p>
                 </motion.div>
               )}

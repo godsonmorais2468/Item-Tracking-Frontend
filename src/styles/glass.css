@@ -1,4 +1,36 @@
 /* ============================================================
+   PRINT — Reports page: only the report content itself should
+   print, not the sidebar/navbar/bottom-nav chrome or the filter
+   controls (marked .no-print by the pages that use them).
+   ============================================================ */
+@media print {
+  .sidebar,
+  .navbar-lux,
+  .bottom-nav,
+  .no-print {
+    display: none !important;
+  }
+
+  .main-content {
+    margin-left: 0 !important;
+  }
+
+  body,
+  .lux-container {
+    background: #fff !important;
+    color: #000 !important;
+  }
+
+  .glass-card {
+    background: #fff !important;
+    border: 1px solid #ccc !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    break-inside: avoid;
+  }
+}
+
+/* ============================================================
    LUXORA TRACK — GLASSMORPHISM
    ============================================================ */
 
@@ -158,4 +190,22 @@
   border-color: var(--card-border-hover);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4), var(--shadow-gold);
   transform: translateY(-2px);
+}
+
+/* Momentary highlight for a row deep-linked to from the top-bar search
+   (?highlight=<id>) — draws the eye to the matching row without navigating
+   away from the page that already lists it. */
+.search-highlight {
+  animation: search-highlight-pulse 2s ease-out;
+}
+
+@keyframes search-highlight-pulse {
+  0% {
+    background: rgba(212, 175, 55, 0.22);
+    box-shadow: 0 0 0 1px var(--gold, #d4af37);
+  }
+  100% {
+    background: transparent;
+    box-shadow: none;
+  }
 }

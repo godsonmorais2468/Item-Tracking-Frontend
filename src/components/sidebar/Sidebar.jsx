@@ -1,6 +1,6 @@
 import { NavLink, useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { LogOut, Gem } from "lucide-react";
+import { LogOut } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 
 export default function Sidebar({ sections, collapsed }) {
@@ -56,8 +56,8 @@ export default function Sidebar({ sections, collapsed }) {
         style={{ width: collapsed ? "var(--sidebar-collapsed)" : "var(--sidebar-width)" }}
       >
         <div className="sidebar-brand">
-          <div className="sidebar-brand__mark">
-            <Gem size={20} strokeWidth={1.5} />
+          <div className="sidebar-brand__mark" style={{ background: "#14120D", overflow: "hidden" }}>
+            <img src="/logo.png" alt="LUXORA TRACK" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
           </div>
           <AnimatePresence>
             {!collapsed && (

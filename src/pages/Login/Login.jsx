@@ -1,20 +1,23 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { Gem, Lock, Phone, Eye, EyeOff, ShieldCheck, Sparkles, BarChart3, KeyRound } from "lucide-react";
+import { Lock, Phone, Eye, EyeOff, ShieldCheck, Sparkles, BarChart3, KeyRound } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
+import { apiRequest } from "../../api/client";
 import Button from "../../components/buttons/Button";
 import Captcha, { generateCaptchaCode } from "../../components/common/Captcha";
 
 // Steps in the login flow:
-// "phone"      -> enter phone number
-// "password"   -> first-time login (no MPIN set yet)
-// "mpin"       -> returning user, enter MPIN
-// "setup-mpin" -> right after first password login, choose an MPIN
-const STEP = { PHONE: "phone", PASSWORD: "password", MPIN: "mpin", SETUP_MPIN: "setup-mpin" };
+// "phone"       -> enter phone number
+// "password"    -> first-time login (no MPIN set yet)
+// "mpin"        -> returning user, enter MPIN
+// "forgot-mpin" -> forgotten MPIN: re-verify with password instead
+// "setup-mpin"  -> right after first password login (or a "forgot MPIN"
+//                  password re-verify), choose an MPIN
+const STEP = { PHONE: "phone", PASSWORD: "password", MPIN: "mpin", FORGOT_MPIN: "forgot-mpin", SETUP_MPIN: "setup-mpin" };
 
 export default function Login() {
   const navigate = useNavigate();
-  const { checkPhone, loginWithPassword, loginWithMpin, setMpin } = useAuth();
+  const { checkPhone, loginWithPassword, forgotMpin, loginWithMpin, setMpin } = useAuth();
 
   const [step, setStep] = useState(STEP.PHONE);
   const [phone, setPhone] = useState("");
@@ -28,6 +31,16 @@ export default function Login() {
   const [captchaCode, setCaptchaCode] = useState(() => generateCaptchaCode());
   const [captchaInput, setCaptchaInput] = useState("");
   const [captchaError, setCaptchaError] = useState("");
+
+  // Branches restrict login to allowlisted IPs — showing the caller's IP
+  // here lets a blocked user tell an admin what to allowlist without
+  // needing a separate "what's my IP" lookup.
+  const [clientIp, setClientIp] = useState("");
+  useEffect(() => {
+    apiRequest("/auth/my-ip/", { auth: false })
+      .then((res) => setClientIp(res.ip_address))
+      .catch(() => {});
+  }, []);
 
   const refreshCaptcha = () => {
     setCaptchaCode(generateCaptchaCode());
@@ -53,8 +66,8 @@ export default function Login() {
   const handlePhoneSubmit = async (e) => {
     e.preventDefault();
     setError("");
-    if (!phone.trim()) {
-      setError("Please enter your phone number.");
+    if (phone.length !== 10) {
+      setError("Phone number must be exactly 10 digits.");
       return;
     }
     setBusy(true);
@@ -107,11 +120,28 @@ export default function Login() {
     }
   };
 
+  const handleForgotMpinSubmit = async (e) => {
+    e.preventDefault();
+    setError("");
+    setBusy(true);
+    try {
+      await forgotMpin(phone.trim(), password);
+      // Password re-verified — now choose a brand-new MPIN, same screen
+      // first-time login uses.
+      setPassword("");
+      setStep(STEP.SETUP_MPIN);
+    } catch (err) {
+      setError(err.message || "Invalid phone number or password.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSetupMpinSubmit = async (e) => {
     e.preventDefault();
     setError("");
-    if (mpin.length < 4) {
-      setError("MPIN must be at least 4 digits.");
+    if (mpin.length !== 4) {
+      setError("MPIN must be exactly 4 digits.");
       return;
     }
     if (mpin !== confirmMpin) {
@@ -190,12 +220,12 @@ export default function Login() {
           <div
             style={{
               width: 56, height: 56, borderRadius: 16,
-              background: "linear-gradient(135deg, var(--gold), #b8941f)",
+              background: "#14120D", overflow: "hidden",
               display: "flex", alignItems: "center", justifyContent: "center",
               marginBottom: "1.5rem", boxShadow: "0 8px 32px rgba(212,175,55,0.3)",
             }}
           >
-            <Gem size={28} strokeWidth={1.5} color="#0a0a0a" />
+            <img src="/logo.png" alt="LUXORA TRACK" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
           </div>
 
           <p style={{ fontSize: "0.78rem", color: "var(--gold)", letterSpacing: "0.2em", textTransform: "uppercase", marginBottom: "0.75rem" }}>
@@ -255,12 +285,12 @@ export default function Login() {
             <div
               style={{
                 width: 64, height: 64, borderRadius: 18,
-                background: "linear-gradient(135deg, var(--gold), #b8941f)",
+                background: "#14120D", overflow: "hidden",
                 display: "flex", alignItems: "center", justifyContent: "center",
                 margin: "0 auto 1rem", boxShadow: "0 8px 32px rgba(212,175,55,0.3)",
               }}
             >
-              <Gem size={32} strokeWidth={1.5} color="#0a0a0a" />
+              <img src="/logo.png" alt="LUXORA TRACK" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
             </div>
             <h1 style={{ fontFamily: "var(--font-heading)", fontSize: "1.8rem", fontWeight: 600, letterSpacing: "0.08em", color: "var(--white)" }}>
               LUXORA TRACK
@@ -283,9 +313,16 @@ export default function Login() {
                     <input
                       className="glass-input"
                       style={{ paddingLeft: 44 }}
-                      placeholder="+91 98765 43210"
+                      placeholder="10-digit phone number"
+                      type="tel"
+                      inputMode="numeric"
                       value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
+                      onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
+                      onPaste={(e) => {
+                        e.preventDefault();
+                        const digits = (e.clipboardData?.getData("text") || "").replace(/\D/g, "").slice(0, 10);
+                        setPhone(digits);
+                      }}
                       aria-label="Phone Number"
                       autoFocus
                     />
@@ -301,27 +338,11 @@ export default function Login() {
                 <p className="login-mobile-hide" style={{ textAlign: "center", marginTop: "1.5rem", fontSize: "0.72rem", color: "var(--muted-dark)" }}>
                   Authorized personnel only. All actions are audited.
                 </p>
-
-                <div
-                  style={{
-                    marginTop: "1.5rem",
-                    padding: "0.9rem 1rem",
-                    borderRadius: "var(--radius-md)",
-                    background: "rgba(212,175,55,0.06)",
-                    border: "1px dashed rgba(212,175,55,0.3)",
-                  }}
-                >
-                  <p style={{ fontSize: "0.72rem", color: "var(--gold)", letterSpacing: "0.05em", marginBottom: 6, fontWeight: 600 }}>
-                    DEMO PROTOTYPE — SAMPLE LOGINS
+                {clientIp && (
+                  <p style={{ textAlign: "center", marginTop: "0.5rem", fontSize: "0.72rem", color: "var(--muted-dark)" }}>
+                    Your IP: {clientIp}
                   </p>
-                  <p style={{ fontSize: "0.75rem", color: "var(--muted)", lineHeight: 1.6 }}>
-                    Admin: <span style={{ color: "var(--white)" }}>9999999999</span> (any MPIN, 4+ digits)
-                    <br />
-                    Staff: <span style={{ color: "var(--white)" }}>8888888888</span> (any MPIN, 4+ digits)
-                    <br />
-                    New user flow: <span style={{ color: "var(--white)" }}>7777777777</span> (any password, then set an MPIN)
-                  </p>
-                </div>
+                )}
               </form>
           )}
 
@@ -382,7 +403,7 @@ export default function Login() {
                 className="fade-in-up"
                 onSubmit={handleMpinSubmit}
               >
-                <div className="mb-4">
+                <div className="mb-2">
                   <label className="form-label-lux">MPIN</label>
                   <div style={{ position: "relative" }}>
                     <KeyRound size={18} color="var(--muted)" style={{ position: "absolute", left: 16, top: "50%", transform: "translateY(-50%)" }} />
@@ -391,14 +412,27 @@ export default function Login() {
                       style={{ paddingLeft: 44, letterSpacing: "0.3em" }}
                       type="password"
                       inputMode="numeric"
-                      maxLength={6}
                       placeholder="••••"
                       value={mpin}
-                      onChange={(e) => setMpinValue(e.target.value.replace(/\D/g, ""))}
+                      onChange={(e) => setMpinValue(e.target.value.replace(/\D/g, "").slice(0, 4))}
                       aria-label="MPIN"
                       autoFocus
                     />
                   </div>
+                </div>
+
+                <div className="mb-4" style={{ textAlign: "right" }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError("");
+                      setMpinValue("");
+                      setStep(STEP.FORGOT_MPIN);
+                    }}
+                    style={{ background: "none", border: "none", color: "var(--gold)", fontSize: "0.78rem", cursor: "pointer", padding: 0 }}
+                  >
+                    Forgot MPIN?
+                  </button>
                 </div>
 
                 <div className="mb-4">
@@ -411,9 +445,8 @@ export default function Login() {
                     inputMode="numeric"
                     placeholder="Enter the 4-digit code"
                     value={captchaInput}
-                    onChange={(e) => setCaptchaInput(e.target.value.replace(/\D/g, ""))}
+                    onChange={(e) => setCaptchaInput(e.target.value.replace(/\D/g, "").slice(0, 4))}
                     aria-label="Captcha code"
-                    maxLength={4}
                   />
                   {captchaError && <p style={{ color: "var(--danger, #e74c3c)", fontSize: "0.8rem", marginTop: 6 }}>{captchaError}</p>}
                 </div>
@@ -434,6 +467,61 @@ export default function Login() {
               </form>
           )}
 
+          {/* STEP 2c — Forgotten MPIN: re-verify with password instead */}
+          {step === STEP.FORGOT_MPIN && (
+              <form
+                className="fade-in-up"
+                onSubmit={handleForgotMpinSubmit}
+              >
+                <p style={{ fontSize: "0.82rem", color: "var(--muted)", marginBottom: "1.25rem" }}>
+                  Enter your password to verify it's you — you'll set a new MPIN next.
+                </p>
+
+                <div className="mb-4">
+                  <label className="form-label-lux">Password</label>
+                  <div style={{ position: "relative" }}>
+                    <Lock size={18} color="var(--muted)" style={{ position: "absolute", left: 16, top: "50%", transform: "translateY(-50%)" }} />
+                    <input
+                      className="glass-input"
+                      style={{ paddingLeft: 44, paddingRight: 44 }}
+                      type={showPass ? "text" : "password"}
+                      placeholder="Enter your password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      aria-label="Password"
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPass((s) => !s)}
+                      style={{ position: "absolute", right: 16, top: "50%", transform: "translateY(-50%)", background: "none", border: "none" }}
+                      aria-label="Toggle password visibility"
+                    >
+                      {showPass ? <EyeOff size={18} color="var(--muted)" /> : <Eye size={18} color="var(--muted)" />}
+                    </button>
+                  </div>
+                </div>
+
+                {error && <p style={{ color: "var(--danger, #e74c3c)", fontSize: "0.82rem", marginBottom: "1rem" }}>{error}</p>}
+
+                <Button variant="gold" type="submit" className="w-100" size="md" disabled={busy}>
+                  {busy ? "Verifying..." : "Verify & Set New MPIN"}
+                </Button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError("");
+                    setPassword("");
+                    setStep(STEP.MPIN);
+                  }}
+                  style={{ display: "block", margin: "1rem auto 0", background: "none", border: "none", color: "var(--muted)", fontSize: "0.8rem", cursor: "pointer" }}
+                >
+                  ← Back to MPIN sign-in
+                </button>
+              </form>
+          )}
+
           {/* STEP 3 — Set up MPIN right after first password login */}
           {step === STEP.SETUP_MPIN && (
               <form
@@ -441,7 +529,7 @@ export default function Login() {
                 onSubmit={handleSetupMpinSubmit}
               >
                 <p style={{ fontSize: "0.82rem", color: "var(--muted)", marginBottom: "1.25rem" }}>
-                  Set up a 4–6 digit MPIN. You'll use it to sign in from now on.
+                  Set up a 4-digit MPIN. You'll use it to sign in from now on.
                 </p>
 
                 <div className="mb-3">
@@ -451,10 +539,9 @@ export default function Login() {
                     style={{ letterSpacing: "0.3em" }}
                     type="password"
                     inputMode="numeric"
-                    maxLength={6}
                     placeholder="••••"
                     value={mpin}
-                    onChange={(e) => setMpinValue(e.target.value.replace(/\D/g, ""))}
+                    onChange={(e) => setMpinValue(e.target.value.replace(/\D/g, "").slice(0, 4))}
                     aria-label="New MPIN"
                     autoFocus
                   />
@@ -467,10 +554,9 @@ export default function Login() {
                     style={{ letterSpacing: "0.3em" }}
                     type="password"
                     inputMode="numeric"
-                    maxLength={6}
                     placeholder="••••"
                     value={confirmMpin}
-                    onChange={(e) => setConfirmMpin(e.target.value.replace(/\D/g, ""))}
+                    onChange={(e) => setConfirmMpin(e.target.value.replace(/\D/g, "").slice(0, 4))}
                     aria-label="Confirm MPIN"
                   />
                 </div>

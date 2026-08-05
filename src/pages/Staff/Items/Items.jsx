@@ -1,11 +1,14 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { Plus, Pencil, Trash2, Gem, Check, X, Save } from "lucide-react";
 import PageHero from "../../../components/hero/PageHero";
 import GlassCard from "../../../components/common/GlassCard";
 import Button from "../../../components/buttons/Button";
 import Modal from "../../../components/common/Modal";
-import { formatCurrency, formatWeight, goldRate, silverRate } from "../../../data/mockData";
-import { useData } from "../../../context/DataContext";
+import FieldDropdown from "../../../components/common/FieldDropdown";
+import { formatCurrency, formatWeight } from "../../../data/mockData";
+import { listItemGroups, listCategories } from "../../../api/inventory";
+import { listItems, createItem, updateItem, deleteItem } from "../../../api/items";
 import { useToast } from "../../../context/ToastContext";
 import { useAuth } from "../../../context/AuthContext";
 
@@ -18,38 +21,55 @@ const statusBadge = (status) => {
   return map[status] || "badge-lux--neutral";
 };
 
-// Approximate valuation for newly added pieces: weight × current rate.
-const computeValue = (group, weight) =>
-  Math.round((Number(weight) || 0) * (group === "Silver" ? silverRate : goldRate / 10));
-
 export default function StaffItems() {
-  const { items, setItems, itemGroups, categories, branches } = useData();
   const toast = useToast();
   const { user } = useAuth();
-  const defaultBranch = user?.branch && user.branch !== "All Branches" ? user.branch : branches[0]?.name || "";
+  const location = useLocation();
 
-  const emptyForm = {
-    name: "",
-    group: itemGroups[0]?.name || "Gold",
-    category: categories[0]?.name || "Ring",
-    quantity: 1,
-    weight: "",
-    branch: defaultBranch,
-    purity: "22K",
-    status: "In Stock",
-  };
+  const [items, setItems] = useState([]);
+  const [itemGroups, setItemGroups] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [loading, setLoading] = useState(true);
 
-  const [query, setQuery] = useState("");
+  const emptyForm = { name: "", group: "", category: "", quantity: 1, weight: "", purity: "22K", status: "In Stock" };
+
+  // Arriving from the top-bar search (Navbar's SearchBar picks a result and
+  // links here with ?q=<code>) prefills this page's own search box.
+  const [query, setQuery] = useState(() => new URLSearchParams(location.search).get("q") || "");
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [form, setForm] = useState(emptyForm);
+  const [saving, setSaving] = useState(false);
+
+  const loadAll = async () => {
+    setLoading(true);
+    try {
+      const [itemsData, groupsData, categoriesData] = await Promise.all([
+        listItems(),
+        listItemGroups(),
+        listCategories({ status: "Active" }),
+      ]);
+      setItems(itemsData);
+      setItemGroups(groupsData);
+      setCategories(categoriesData);
+    } catch (err) {
+      toast(err.message || "Failed to load items", "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const filtered = items.filter(
     (i) =>
       i.name.toLowerCase().includes(query.toLowerCase()) ||
       i.code.toLowerCase().includes(query.toLowerCase()) ||
-      i.category.toLowerCase().includes(query.toLowerCase())
+      i.category_name.toLowerCase().includes(query.toLowerCase())
   );
 
   const openAdd = () => {
@@ -66,47 +86,54 @@ export default function StaffItems() {
       category: item.category,
       quantity: item.quantity ?? 1,
       weight: item.weight,
-      branch: item.branch,
       purity: item.purity,
       status: item.status,
     });
     setModalOpen(true);
   };
 
-  const handleSave = () => {
-    if (!form.name.trim() || !form.weight || !form.branch) {
-      toast("Item name, weight, and branch are required", "error");
+  const handleSave = async () => {
+    if (!form.name.trim() || !form.weight || !form.group || !form.category) {
+      toast("Item name, group, category, and weight are required", "error");
       return;
     }
     const payload = {
-      ...form,
+      name: form.name,
+      group: Number(form.group),
+      category: Number(form.category),
       quantity: Math.max(1, Number(form.quantity) || 1),
       weight: Number(form.weight),
-      value: computeValue(form.group, form.weight),
+      purity: form.purity,
+      status: form.status,
     };
-    if (editingId) {
-      setItems((prev) => prev.map((i) => (i.id === editingId ? { ...i, ...payload } : i)));
-      toast("Item Updated Successfully");
-    } else {
-      setItems((prev) => [
-        ...prev,
-        {
-          id: `i${Date.now()}`,
-          code: `LX-NEW-${String(prev.length + 1).padStart(3, "0")}`,
-          barcode: `89012345${Date.now() % 100000}`,
-          ...payload,
-        },
-      ]);
-      toast("Item Added Successfully");
+    setSaving(true);
+    try {
+      if (editingId) {
+        await updateItem(editingId, payload);
+        toast("Item Updated Successfully");
+      } else {
+        await createItem(payload);
+        toast("Item Added Successfully");
+      }
+      setModalOpen(false);
+      setEditingId(null);
+      await loadAll();
+    } catch (err) {
+      toast(err.message || "Failed to save item", "error");
+    } finally {
+      setSaving(false);
     }
-    setModalOpen(false);
-    setEditingId(null);
   };
 
-  const handleDelete = (id) => {
-    setItems((prev) => prev.filter((i) => i.id !== id));
-    setConfirmDeleteId(null);
-    toast("Item Deleted Successfully");
+  const handleDelete = async (id) => {
+    try {
+      await deleteItem(id);
+      setConfirmDeleteId(null);
+      toast("Item Deleted Successfully");
+      await loadAll();
+    } catch (err) {
+      toast(err.message || "Failed to delete item", "error");
+    }
   };
 
   return (
@@ -114,7 +141,7 @@ export default function StaffItems() {
       <PageHero
         eyebrow="Inventory"
         title="Items"
-        subtitle="Jewellery pieces at your branch"
+        subtitle={`Jewellery pieces at ${user?.branch || "your branch"}`}
       >
         <Button variant="gold" size="sm" icon={<Plus size={16} />} onClick={openAdd}>
           Add Item
@@ -125,6 +152,7 @@ export default function StaffItems() {
         <input
           className="glass-input items-search-input"
           placeholder="Search by name, code, or category..."
+          aria-label="Search items by name, code, or category"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -142,7 +170,7 @@ export default function StaffItems() {
             <span>Actions</span>
           </div>
 
-          {filtered.map((item) => (
+          {!loading && filtered.map((item) => (
             <div
               key={item.id}
               className="inventory-row items-grid-cols"
@@ -153,14 +181,14 @@ export default function StaffItems() {
                 </div>
                 <div>
                   <div className="inventory-row__name">{item.name}</div>
-                  <div className="inventory-row__sub">{item.group} · {item.category} · {item.code}</div>
+                  <div className="inventory-row__sub">{item.group_name} · {item.category_name} · {item.code}</div>
                 </div>
               </div>
 
               <div className="inventory-row__value" data-label="Qty">{item.quantity ?? 1}</div>
-              <div className="inventory-row__value" data-label="Weight">{formatWeight(item.weight)}</div>
+              <div className="inventory-row__value" data-label="Weight">{formatWeight(Number(item.weight))}</div>
               <div className="inventory-row__value" data-label="Purity">{item.purity}</div>
-              <div className="inventory-row__value text-gold" data-label="Value">{formatCurrency(item.value)}</div>
+              <div className="inventory-row__value text-gold" data-label="Value">{formatCurrency(Number(item.value))}</div>
 
               <div data-label="Status">
                 <span className={`badge-lux ${statusBadge(item.status)}`}>{item.status}</span>
@@ -190,9 +218,10 @@ export default function StaffItems() {
             </div>
           ))}
 
-          {filtered.length === 0 && (
+          {!loading && filtered.length === 0 && (
             <div className="items-empty-state">No items match your search.</div>
           )}
+          {loading && <div className="items-empty-state">Loading items…</div>}
         </div>
       </GlassCard>
 
@@ -206,64 +235,61 @@ export default function StaffItems() {
       >
         <div className="form-grid-2 mb-3">
           <div>
-            <label className="form-label-lux">Item Name</label>
-            <input className="glass-input" placeholder="e.g. Sapphire Royal Ring" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            <label className="form-label-lux" htmlFor="item-name">Item Name</label>
+            <input id="item-name" className="glass-input" placeholder="e.g. Sapphire Royal Ring" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
           </div>
           <div>
-            <label className="form-label-lux">Group</label>
-            <select className="glass-input glass-select" value={form.group} onChange={(e) => setForm({ ...form, group: e.target.value })}>
-              {itemGroups.map((g) => (
-                <option key={g.id} value={g.name}>{g.name}</option>
-              ))}
-            </select>
+            <label className="form-label-lux" htmlFor="item-group">Group</label>
+            <FieldDropdown
+              ariaLabel="Group"
+              placeholder="Select Group"
+              value={form.group}
+              onChange={(v) => setForm({ ...form, group: v })}
+              options={itemGroups.map((g) => ({ value: g.id, label: g.name }))}
+            />
           </div>
           <div>
-            <label className="form-label-lux">Category</label>
-            <select className="glass-input glass-select" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
-              {categories.map((c) => (
-                <option key={c.id} value={c.name}>{c.name}</option>
-              ))}
-            </select>
+            <label className="form-label-lux" htmlFor="item-category">Category</label>
+            <FieldDropdown
+              ariaLabel="Category"
+              placeholder="Select Category"
+              value={form.category}
+              onChange={(v) => setForm({ ...form, category: v })}
+              options={categories.map((c) => ({ value: c.id, label: c.name }))}
+            />
           </div>
           <div>
-            <label className="form-label-lux">Branch</label>
-            <select className="glass-input glass-select" value={form.branch} onChange={(e) => setForm({ ...form, branch: e.target.value })}>
-              {branches.map((b) => (
-                <option key={b.id} value={b.name}>{b.name}</option>
-              ))}
-            </select>
+            <label className="form-label-lux" htmlFor="item-quantity">Quantity</label>
+            <input id="item-quantity" className="glass-input" type="number" min="1" value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })} />
           </div>
           <div>
-            <label className="form-label-lux">Quantity</label>
-            <input className="glass-input" type="number" min="1" value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })} />
+            <label className="form-label-lux" htmlFor="item-weight">Weight (g)</label>
+            <input id="item-weight" className="glass-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.weight} onChange={(e) => setForm({ ...form, weight: e.target.value })} />
           </div>
           <div>
-            <label className="form-label-lux">Weight (grams)</label>
-            <input className="glass-input" type="number" min="0" step="0.01" placeholder="0.00" value={form.weight} onChange={(e) => setForm({ ...form, weight: e.target.value })} />
+            <label className="form-label-lux" htmlFor="item-purity">Purity</label>
+            <FieldDropdown
+              ariaLabel="Purity"
+              placeholder="Select Purity"
+              value={form.purity}
+              onChange={(v) => setForm({ ...form, purity: v })}
+              options={["24K", "22K", "18K", "14K", "PT950", "925"].map((p) => ({ value: p, label: p }))}
+            />
           </div>
           <div>
-            <label className="form-label-lux">Purity</label>
-            <select className="glass-input glass-select" value={form.purity} onChange={(e) => setForm({ ...form, purity: e.target.value })}>
-              <option>24K</option>
-              <option>22K</option>
-              <option>18K</option>
-              <option>14K</option>
-              <option>PT950</option>
-              <option>925</option>
-            </select>
-          </div>
-          <div>
-            <label className="form-label-lux">Status</label>
-            <select className="glass-input glass-select" value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
-              <option>In Stock</option>
-              <option>Reserved</option>
-              <option>Sold</option>
-            </select>
+            <label className="form-label-lux" htmlFor="item-status">Status</label>
+            <FieldDropdown
+              ariaLabel="Status"
+              placeholder="Select Status"
+              value={form.status}
+              onChange={(v) => setForm({ ...form, status: v })}
+              options={["In Stock", "Reserved", "Sold"].map((s) => ({ value: s, label: s }))}
+            />
           </div>
         </div>
         <div className="d-flex gap-2 justify-content-end">
           <Button variant="glass" size="sm" icon={<X size={15} />} onClick={() => setModalOpen(false)}>Cancel</Button>
-          <Button variant="gold" size="sm" icon={<Save size={15} />} onClick={handleSave}>{editingId ? "Save Changes" : "Add Item"}</Button>
+          <Button variant="gold" size="sm" icon={<Save size={15} />} onClick={handleSave} disabled={saving}>{editingId ? "Save Changes" : "Add Item"}</Button>
         </div>
       </Modal>
 
